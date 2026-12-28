@@ -158,15 +158,18 @@ final class PenMapView: MKMapView {
 
 struct RouteCanvas: NSViewRepresentable {
 
-    /// 钢笔是否激活。由草图右侧那根竖排工具栏控制。
+    /// 钢笔是否激活。由地图左上角的「绘制路线」控制。
     var isPenActive: Bool
-    var route: RouteModel
+    @ObservedObject var route: RouteModel
     /// ★ 当前位置（会话进行中）。`nil` = 不画。
     ///
     /// 数据源是 `session.live.coordinate`，即**侧车真正注入进去的那个坐标**，
     /// 不是 Mac 自己的位置（那正是 `showsUserLocation` 的错误之处，见文件头）。
     var currentPosition: GeoPoint?
-    /// 点到地图时回调（带地图坐标）
+    /// 取景请求独立于路线变化。单击加点、撤销和收笔只更新图形。
+    var fitRequest: Int = 0
+    var coordinates: MapCoordinates = .gcj02
+    /// 将地图落点还原为 WGS-84 后回调，路线计算和侧车不再换算。
     var onPick: (GeoPoint) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -191,6 +194,7 @@ struct RouteCanvas: NSViewRepresentable {
     }
 
     func updateNSView(_ map: PenMapView, context: Context) {
+        let projectionChanged = context.coordinator.parent.coordinates != coordinates
         context.coordinator.parent = self
 
         // ★ 钢笔接管点击。**不要**用 MKMapViewDelegate 的 mouseDown ——
@@ -200,47 +204,41 @@ struct RouteCanvas: NSViewRepresentable {
             ? { [weak map] viewPoint in
                 guard let map else { return }
                 let coord = map.convert(viewPoint, toCoordinateFrom: map)
-                context.coordinator.parent.onPick(
-                    GeoPoint(lat: coord.latitude, lon: coord.longitude))
+                let canvas = context.coordinator.parent
+                let picked = GeoPoint(lat: coord.latitude, lon: coord.longitude)
+                canvas.onPick(canvas.coordinates.toGPS(picked))
             }
             : nil
 
-        // 路线：只在点数变化时重建 overlay，避免每帧重画
-        let sig = route.points.count
-        if context.coordinator.lastPointCount != sig {
-            context.coordinator.lastPointCount = sig
+        // 缩放和裁剪可能只改坐标，不能只比较点数。
+        if projectionChanged || context.coordinator.lastPoints != route.points {
+            context.coordinator.lastPoints = route.points
+            let displayed = route.points.map(coordinates.toMap)
             map.removeOverlays(map.overlays)
-            if route.points.count >= 2 {
-                var coords = route.points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+            if displayed.count >= 2 {
+                var coords = displayed.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
                 let poly = MKPolyline(coordinates: &coords, count: coords.count)
                 map.addOverlay(poly)
             }
-            map.removeAnnotations(map.annotations.filter { !($0 is MKUserLocation) })
-            for (i, p) in route.points.enumerated() {
+            map.removeAnnotations(map.annotations.filter { $0 is PointAnnotation })
+            for (i, p) in displayed.enumerated() {
                 map.addAnnotation(PointAnnotation(point: p, index: i))
             }
-            // `animated: false` —— 但**理由和我当初写的不一样**，别照旧结论改回去。
-            //
-            // 当初以为「带动画 ⇒ MapKit 在定时器回调里重装配标注 ⇒ 与
-            // SwiftUI 的下一轮 update 交错 ⇒ abort」，于是全改成无动画。
-            // 2026-10-14 抓到真凶后重读了崩溃栈，发现 setCenter/setVisibleMapRect
-            // **即使 animated: false 也是同步走完**的：
-            //
-            //     -[MKMapView setCenterCoordinate:animated:]
-            //       → -[VKMapCameraController _animateToPosition:…]
-            //         → -[MKMapView mapLayerDidChangeVisibleRegion]
-            //           → -[MKAnnotationManager updateVisibleAnnotations]  ← 在这里抛
-            //
-            // 也就是说「定时器交错」这整套解释都是错的，
-            // 无动画只是**顺手**绕开了另一条不稳定路径。
-            //
-            // 保持 animated: false 的真实理由：地图移动不必等动画走完，
-            // 下一帧就是最终位置 —— 对一个「跟着点数重算视野」的画布来说更合适。
-            // 真正的崩溃修法见 GreenDotAnnotationView 的文件头。
-            if route.points.count >= 2, let ov = map.overlays.first {
-                map.setVisibleMapRect(ov.boundingMapRect,
-                                      edgePadding: NSEdgeInsets(top: 80, left: 60, bottom: 80, right: 60),
+        }
+
+        if context.coordinator.lastFit != fitRequest {
+            context.coordinator.lastFit = fitRequest
+            if let overlay = map.overlays.first, route.points.count >= 2 {
+                let bounds = overlay.boundingMapRect
+                // 水平线和垂直线的包围盒可能退化，至少保留一个地图单位。
+                let rect = MKMapRect(x: bounds.minX, y: bounds.minY, width: max(bounds.width, 1),
+                                     height: max(bounds.height, 1))
+                map.setVisibleMapRect(rect, edgePadding: NSEdgeInsets(top: 114, left: 52, bottom: 232, right: 52),
                                       animated: false)
+                context.coordinator.hasCenteredOnAnchor = true
+            } else if let point = route.points.first.map(coordinates.toMap) {
+                map.setCenter(CLLocationCoordinate2D(latitude: point.lat, longitude: point.lon), animated: false)
+                context.coordinator.hasCenteredOnAnchor = true
             }
         }
 
@@ -253,25 +251,19 @@ struct RouteCanvas: NSViewRepresentable {
         //    症状是「绿圈明明加了却看不见」。
         //    `anchorIsOnRoute` 用来判断是否重合，好把绿圈画大一点、
         //    让白描边不被 marker 吃掉。
-        let anchor = route.startAnchor(deviceConnected: route.deviceConnected)
-        context.coordinator.anchorIsOnRoute = anchor.map { a in
+        let gpsAnchor = route.startAnchor(deviceConnected: route.deviceConnected)
+        context.coordinator.anchorIsOnRoute = gpsAnchor.map { a in
             route.points.first.map { abs($0.lat - a.lat) < 1e-9 && abs($0.lon - a.lon) < 1e-9 } ?? false
         } ?? false
 
+        let anchor = gpsAnchor.map(coordinates.toMap)
         if let anchor, context.coordinator.lastAnchor != anchor {
             context.coordinator.lastAnchor = anchor
             context.coordinator.lastDevice = anchor
             map.removeAnnotations(map.annotations.filter { $0 is DeviceAnnotation })
             map.addAnnotation(DeviceAnnotation(point: anchor))
-            // ★ 锚点**首次出现**时把视野带过去，让用户一眼看到起点在哪。
-            //   只在这一刻做，不在每次地图移动时做 ——
-            //   后者会和用户自己的平移打架：拖一下就被拽回去，非常难用。
-            //
-            // ⚠️ 崩溃就出在**这一行**：它是 2026-10-14 闪退的栈底第 19 帧，
-            //   往上就是 `updateVisibleAnnotations` 装配绿圈 view 时抛异常。
-            //   原因与 animation 无关，是 GreenDotAnnotationView 的问题，
-            //   详见该类的文件头与 GreenDotMapKitTests.swift。
-            if !context.coordinator.hasCenteredOnAnchor {
+            // 只在空地图上初次收到设备位置时定位。手绘起点必须留在落笔处。
+            if !isPenActive && route.points.isEmpty && (projectionChanged || !context.coordinator.hasCenteredOnAnchor) {
                 context.coordinator.hasCenteredOnAnchor = true
                 map.setCenter(CLLocationCoordinate2D(latitude: anchor.lat, longitude: anchor.lon),
                               animated: false)
@@ -292,7 +284,7 @@ struct RouteCanvas: NSViewRepresentable {
         //    1 Hz 重建一次既浪费又在 MapKit 内部制造不必要的状态切换。
         //
         //    `coordinate` 标了 `@objc dynamic`，MapKit 会 KVO 到并自行挪动 view。
-        if let cur = currentPosition {
+        if let cur = currentPosition.map(coordinates.toMap) {
             if let ann = context.coordinator.currentAnnotation {
                 if Self.positionNeedsUpdate(from: ann.point, to: cur) {
                     ann.point = cur
@@ -327,7 +319,8 @@ struct RouteCanvas: NSViewRepresentable {
 
     final class Coordinator: NSObject, MKMapViewDelegate {
         var parent: RouteCanvas
-        var lastPointCount = -1
+        var lastPoints: [GeoPoint] = []
+        var lastFit = 0
         /// 上一次绘制的绿圈位置（`nil` = 当前没有绿圈）。
         var lastAnchor: GeoPoint?
         /// 兼容旧字段，保留指向锚点的含义。

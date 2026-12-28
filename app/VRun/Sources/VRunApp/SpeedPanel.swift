@@ -1,227 +1,176 @@
 import SwiftUI
 
-// ══════════════════════════════════════════════════════════════════
-//  SpeedPanel.swift ★ —— §5.1 参数面板
-//
-//  用户 90% 的时间只看这一块。布局严格照 works.md §5.1。
-//
-//  ★ 滑块的两个刻意的选择
-//   ① 定义域 [6.0, 17.0] —— **端点就是规则 R3/R4 的判定线**，
-//      不是随手取的数值。端点是「贴线测试」的天然入口。
-//   ② 默认**配速线性**映射 —— 跑步者的心智单位是配速不是 km/h。
-//      但面板**同时双显** km/h 与 min/km，因为规则原文是 km/h 表述，
-//      对齐判定时必须用 km/h。（§5.2）
-// ══════════════════════════════════════════════════════════════════
-
 struct SpeedPanel: View {
     @ObservedObject var session: SessionController
-    var onDebounceCommit: () -> Void
-
-    private let presets: [(String, Double)] = [
-        ("7", 7.0), ("8.5", 8.5), ("10", 10.0), ("12", 12.0),
-        ("14", 14.0), ("16.5", 16.5),
-    ]
+    @State private var showDetails = false
 
     var body: some View {
         let p = session.preview()
-
-        VStack(alignment: .leading, spacing: 10) {
-            header(p)
-            slider(p)
-            detents
-            SafetyBand(speed: session.speedKmh, sigmaV: p.sigmaV,
-                        band1: p.band1, band2: p.band2,
-                        color: p.color, locked: session.isSpeedLocked)
-            pickers
-            Divider().opacity(0.4)
-            readouts(p)
-            verdict(p)
-            driftWarning
+        VStack(alignment: .leading, spacing: 18) {
+            speed(p)
+            Divider()
+            parameters
+            Divider()
+            SafetyBand(speed: session.speedKmh, sigmaV: p.sigmaV, band1: p.band1,
+                       band2: p.band2, paceLinear: session.paceLinear)
+            if session.distanceValid { diagnostics(p) }
         }
     }
 
-    // MARK: 标题
-
-    private func header(_ p: SessionController.Preview) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(String(format: "%.1f", session.speedKmh))
-                .font(.system(size: 26, weight: .bold, design: .rounded))
-                .contentTransition(.numericText())
-                .foregroundStyle(Color.safety(p.color))
-            Text("km/h").font(.system(size: 11)).foregroundStyle(.secondary)
-            Spacer()
-            VStack(alignment: .trailing, spacing: 0) {
-                Text("配速 \(p.paceStr)").font(.system(size: 13, weight: .medium, design: .monospaced))
-                Text("窗口 \(Int(Rules.vMin))–\(Int(Rules.vMax)) km/h")
-                    .font(.system(size: 9)).foregroundStyle(.tertiary)
+    private func speed(_ p: SessionController.Preview) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("目标速度").font(.headline)
+                Spacer()
+                Picker("滑块刻度", selection: $session.paceLinear) {
+                    Text("配速轴").tag(true)
+                    Text("速度轴").tag(false)
+                }
+                .labelsHidden().pickerStyle(.segmented)
+                .controlSize(.small).frame(width: 124)
+                .disabled(session.isSpeedLocked)
             }
-        }
-    }
-
-    // MARK: 滑块
-
-    private func slider(_ p: SessionController.Preview) -> some View {
-        VStack(spacing: 2) {
-            Slider(
-                value: Binding(
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(String(format: "%.1f", session.speedKmh))
+                    .font(.system(size: 36, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                Text("km/h").foregroundStyle(.secondary)
+                Spacer()
+                Text(p.paceStr)
+                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                Text("/km").foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            VStack(spacing: 4) {
+                Slider(value: Binding(
                     get: { session.sliderFraction(for: session.speedKmh) },
-                    set: { session.speedKmh = session.speedForFraction($0) }
-                ),
-                in: 0...1
-            )
-            .disabled(session.isSpeedLocked)     // §5.7 运行中锁只读
-            .controlSize(.small)
-            .tint(Color.safety(p.color))
-            .glassEffect(Glass.regular.tint(Color.safety(p.color).opacity(0.35)),
-                         in: .capsule)
-
-            HStack {
-                Text(session.paceLinear ? "10:00 /km" : "6.0 km/h")
-                Spacer()
-                Text(session.paceLinear ? "3:32 /km" : "17.0 km/h")
-            }
-            .font(.system(size: 8, design: .monospaced))
-            .foregroundStyle(.tertiary)
-        }
-    }
-
-    // MARK: 吸附点
-
-    private var detents: some View {
-        HStack(spacing: 5) {
-            ForEach(presets, id: \.1) { label, v in
-                Chip(text: label,
-                     active: abs(session.speedKmh - v) < 0.05,
-                     tint: Color.safety(session.preview().color)) {
-                    guard !session.isSpeedLocked else { return }
-                    session.speedKmh = v
-                    onDebounceCommit()
+                    set: { session.speedKmh = (session.speedForFraction($0) * 10).rounded() / 10 }
+                ), in: 0...1)
+                .accessibilityLabel("目标速度")
+                .accessibilityValue(String(format: "%.1f 公里每小时", session.speedKmh))
+                HStack {
+                    Text(session.paceLinear ? "10:00 /km" : "6 km/h")
+                    Spacer()
+                    Text(session.paceLinear ? "3:32 /km" : "17 km/h")
                 }
+                .font(.caption).foregroundStyle(.secondary)
             }
-            Chip(text: session.paceLinear ? "配速轴" : "速度轴",
-                 active: true, tint: .secondary) {
-                session.paceLinear.toggle()
-            }
-            Spacer()
-        }
-    }
-
-    // MARK: 距离 / 采样率 / 噪声
-
-    private var pickers: some View {
-        VStack(spacing: 6) {
+            .disabled(session.isSpeedLocked)
             HStack(spacing: 5) {
-                Text("距离").font(.system(size: 10)).foregroundStyle(.secondary)
-                ForEach([3000.0, 5000.0, 10000.0, 15000.0], id: \.self) { d in
-                    Chip(text: String(format: "%.0f", d / 1000),
-                         active: abs(session.targetDistanceM - d) < 1) {
-                        session.targetDistanceM = d
-                        onDebounceCommit()
+                ForEach([7.0, 8.5, 10, 12, 14, 16.5], id: \.self) { speed in
+                    PresetButton(text: String(format: "%g", speed),
+                                 selected: abs(session.speedKmh - speed) < 0.05) {
+                        session.speedKmh = speed
                     }
                 }
-                TextField("自定义", value: $session.targetDistanceM, format: .number)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 10, design: .monospaced))
-                    .frame(width: 66)
-                    .onSubmit { onDebounceCommit() }
-                Spacer()
             }
-
-            HStack(spacing: 5) {
-                Text("采样率").font(.system(size: 10)).foregroundStyle(.secondary)
-                // ★ 默认 1 Hz —— §3.5：采样率越高，朴素差分的速度噪声越大
-                ForEach([5.0, 2.0, 1.0, 0.5], id: \.self) { r in
-                    Chip(text: r == 1 ? "1 Hz" : String(format: "%g", r),
-                         active: abs(session.sampleRate - r) < 0.01) {
-                        session.sampleRate = r
-                        onDebounceCommit()
-                    }
-                }
-                Spacer()
-                Text("非越高越好").font(.system(size: 8)).foregroundStyle(.tertiary)
-            }
-
-            HStack(spacing: 5) {
-                Text("噪声").font(.system(size: 10)).foregroundStyle(.secondary)
-                ForEach(NoiseLevel.allCases) { n in
-                    Chip(text: n.label, active: session.noise == n) {
-                        session.noise = n
-                        onDebounceCommit()
-                    }
-                }
-                Spacer()
-            }
+            .disabled(session.isSpeedLocked)
         }
     }
 
-    // MARK: 读数
-
-    private func readouts(_ p: SessionController.Preview) -> some View {
-        VStack(spacing: 3) {
-            KV(k: "预计用时", v: p.etaStr, color: .primary,
-               note: "含起步/漂移/冲刺")
-            KV(k: "纯运动", v: p.naiveStr, color: .secondary)
-            KV(k: "真实占用", v: p.etaStr, color: Color.warnYellow, note: "无法加速")
-            KV(k: "表观 1σ", v: String(format: "±%.2f km/h", p.sigmaV), color: .secondary)
-            KV(k: "2σ 表观区间",
-               v: String(format: "[%.1f, %.1f]", p.span.lo, p.span.hi),
-               color: p.span.lo < Rules.vMin || p.span.hi > Rules.vMax ? .riskRed : .secondary)
-        }
-    }
-
-    // MARK: R1–R5 判定预期
-
-    private func verdict(_ p: SessionController.Preview) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("判定预期").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+    private var parameters: some View {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 6) {
-                ForEach(["R1", "R3", "R4", "R5"], id: \.self) { k in
-                    let v = p.verdict[k] ?? ""
-                    HStack(spacing: 3) {
-                        Text(k).font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        Text(v.hasPrefix("✓") ? "✓" : (v.hasPrefix("✗") ? "✗" : "⚠"))
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(v.hasPrefix("✓") ? Color.safeGreen
-                                            : (v.hasPrefix("✗") ? Color.riskRed : Color.warnYellow))
-                    }
-                    .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(Capsule().fill(Color.secondary.opacity(0.10)))
-                }
+                Text("目标距离").font(.headline)
                 Spacer()
+                TextField("米数", value: $session.targetDistanceM,
+                          format: .number.grouping(.never).precision(.fractionLength(0...2)))
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .frame(width: 97)
+                    .accessibilityLabel("目标距离，米")
+                Text("米").foregroundStyle(.secondary)
             }
-            Text("仅供实测比对，真实判定由校园 App 做出")
-                .font(.system(size: 8)).foregroundStyle(.tertiary)
+            HStack(spacing: 6) {
+                ForEach([3, 5, 10, 15], id: \.self) { km in
+                    let meters = Double(km * 1000)
+                    PresetButton(text: "\(km) km", selected: abs(session.targetDistanceM - meters) < 1) {
+                        session.targetDistanceM = meters
+                    }
+                }
+            }
+            if !session.distanceValid {
+                Text("请输入大于 0 的米数").font(.callout).foregroundStyle(Color.riskRed)
+            }
+            selection("采样率", values: [0.5, 1, 2, 5], binding: $session.sampleRate) {
+                String(format: "%g Hz", $0)
+            }
+            selection("定位噪声", values: NoiseLevel.allCases, binding: $session.noise) { $0.label }
         }
+        .disabled(session.isSpeedLocked)
     }
 
-    // MARK: 预览漂移提示
-
-    /// ★ §5.6：本地近似与侧车精确值差 > 1 s 时高亮。
-    /// 这不只是防错 —— 它把「预览是否可信」变成用户每次操作都会自动验证的事。
-    @ViewBuilder
-    private var driftWarning: some View {
-        if let e = session.exact, session.driftSeconds > 1.0 {
-            HStack(spacing: 5) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 9)).foregroundStyle(Color.warnYellow)
-                // 同时给出**差值**与**侧车的精确值** ——
-                // 只报「差 1.4 s」用户没法判断该信谁，
-                // 给出精确值才能自己核对是不是就差在取整上（见 F10）。
-                // ⚠️ 只能说「相差」不能说「快/慢」：`driftSeconds` 取的是
-                //    `abs(...)`，方向信息在这里根本不存在。
-                Text(String(format: "预览与侧车相差 %.1f s · 侧车 %@",
-                            session.driftSeconds, e.etaStr))
-                    .font(.system(size: 9)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
+    private func selection<T: Hashable>(_ title: String, values: [T], binding: Binding<T>,
+                                        label: @escaping (T) -> String) -> some View {
+        HStack(spacing: 10) {
+            Text(title).frame(width: 56, alignment: .leading)
+            HStack(spacing: 2) {
+                ForEach(values, id: \.self) { value in
+                    let selected = binding.wrappedValue == value
+                    Button {
+                        binding.wrappedValue = value
+                    } label: {
+                        Text(label(value))
+                            .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                            .lineLimit(1).minimumScaleFactor(0.9)
+                            .frame(maxWidth: .infinity, minHeight: 24)
+                            .background(selected ? Color(nsColor: .controlBackgroundColor) : .clear,
+                                        in: .rect(cornerRadius: 6))
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(title + " " + label(value))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
             }
-        } else if session.exact != nil {
-            HStack(spacing: 5) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 9)).foregroundStyle(Color.safeGreen)
-                Text("预览与侧车一致")
-                    .font(.system(size: 9)).foregroundStyle(.secondary)
-                Spacer()
+            .padding(3).background(.primary.opacity(0.07), in: .rect(cornerRadius: 9))
+        }
+        .disabled(session.isSpeedLocked)
+    }
+
+    private func diagnostics(_ p: SessionController.Preview) -> some View {
+        let verdict = session.exact?.verdict ?? p.verdict
+        let eta = session.exact?.etaStr ?? p.etaStr
+        return VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 12) {
+                Metric(title: "预计用时", value: eta)
+                Metric(title: "匀速用时", value: p.naiveStr)
+            }
+            .help("按目标距离预览。预计用时包含起步和速度变化，真机按实际时间运行。")
+            if session.exact != nil && session.driftSeconds > 1 {
+                Text(String(format: "与本地预览相差 %.1f 秒，已采用积分结果", session.driftSeconds))
+                    .font(.callout).foregroundStyle(Color.warnYellow)
+            }
+            DisclosureGroup(isExpanded: $showDetails) {
+                VStack(alignment: .leading, spacing: 9) {
+                    LabeledContent("预计用时来源", value: session.exact == nil ? "本地估算" : "积分校验")
+                    LabeledContent("2σ 速度范围", value: String(format: "%.1f – %.1f km/h", p.span.lo, p.span.hi))
+                    ForEach(Array(["距离 ≥ 3 km", "距离 ≤ 15 km", "速度 ≥ 6 km/h",
+                                   "速度 ≤ 17 km/h", "用时 ≤ 2 小时"].enumerated()), id: \.offset) { i, name in
+                        let key = "R\(i + 1)"
+                        let outcome = verdict[key] ?? ""
+                        HStack {
+                            Text("\(key)  \(name)")
+                            Spacer()
+                            if outcome == "✓" {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.safeGreen)
+                                    .accessibilityLabel("通过")
+                            } else {
+                                Text(outcome).foregroundStyle(outcome.hasPrefix("✗") ? Color.riskRed : Color.warnYellow)
+                            }
+                        }
+                    }
+                }
+                .font(.callout).padding(.top, 8)
+            } label: {
+                HStack {
+                    Text("规则预览").fontWeight(.medium)
+                    Spacer()
+                    Text("\(verdict.values.filter { $0 == "✓" }.count) / 5 通过")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
         }
     }

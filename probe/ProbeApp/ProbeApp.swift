@@ -41,6 +41,8 @@ final class ProbeModel: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var latestSimulated: Bool?
 
     private let manager = CLLocationManager()
+    private var simulatedStart: CLLocation?
+    static let checking = CommandLine.arguments.contains("--vrun-check")
 
     /// 界面上的一行。刻意用纯文本而不是格式化组件 ——
     /// 探针的可信度来自「一眼看懂」，任何美化都可能掩盖字段的真实取值。
@@ -70,6 +72,10 @@ final class ProbeModel: NSObject, ObservableObject, CLLocationManagerDelegate {
         Task { @MainActor in
             authorized = (m.authorizationStatus == .authorizedWhenInUse
                           || m.authorizationStatus == .authorizedAlways)
+            if Self.checking {
+                print("VRUN_AUTH \(m.authorizationStatus.rawValue) precise=\(m.accuracyAuthorization == .fullAccuracy)")
+                fflush(stdout)
+            }
             if authorized { start() }
             else { samples = [Line(text: "未获定位授权：\(m.authorizationStatus.rawValue)")] }
         }
@@ -82,9 +88,26 @@ final class ProbeModel: NSObject, ObservableObject, CLLocationManagerDelegate {
         let rows = Self.describe(loc)
         let flag = loc.sourceInformation?.isSimulatedBySoftware
         Task { @MainActor in
+            if Self.checking { report(loc, simulated: flag) }
             latestSimulated = flag
             samples = rows
         }
+    }
+
+    /// 真机验收时只向控制台报告新鲜样本。真实坐标和用户位置变化均不输出。
+    private func report(_ location: CLLocation, simulated: Bool?) {
+        guard location.horizontalAccuracy >= 0,
+              abs(location.timestamp.timeIntervalSinceNow) < 4 else { return }
+        let time = location.timestamp.timeIntervalSince1970
+        if simulated == true {
+            let start = simulatedStart ?? location
+            simulatedStart = start
+            print(String(format: "VRUN_LOCATION %.3f simulated %.2f", time, location.distance(from: start)))
+        } else {
+            simulatedStart = nil
+            print(String(format: "VRUN_LOCATION %.3f ", time) + (simulated == false ? "physical" : "unknown"))
+        }
+        fflush(stdout)
     }
 
     nonisolated func locationManager(_ m: CLLocationManager, didFailWithError err: Error) {
@@ -120,8 +143,8 @@ final class ProbeModel: NSObject, ObservableObject, CLLocationManagerDelegate {
             return "无法判定：字段为 nil\n（可能未开启开发者模式，或系统版本不暴露该字段）"
         }
         return value
-            ? "⚠️ 被标记为「软件模拟」\n若校园 App 检测此字段，本方案路线失效"
-            : "✅ 未被标记为「软件模拟」\n校园 App 大概率读不到模拟痕迹"
+            ? "当前为软件模拟定位"
+            : "当前定位未标记为软件模拟"
     }
 }
 
@@ -148,8 +171,8 @@ struct ProbeView: View {
                 .padding(12)
             }
         }
-        .task { if model.authorized { model.start() } }
-        .onChange(of: model.authorized) { _, ok in if ok { model.start() } }
+        .onAppear { if ProbeModel.checking { UIApplication.shared.isIdleTimerDisabled = true } }
+        .onDisappear { if ProbeModel.checking { UIApplication.shared.isIdleTimerDisabled = false } }
     }
 
     private var header: some View {

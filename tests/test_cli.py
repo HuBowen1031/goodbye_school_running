@@ -96,6 +96,13 @@ class TestSyntheticRoute:
 class TestDeviceCommands:
     """M2 已实装后，这两条子命令的行为。**都不需要 iPhone 在手**。"""
 
+    @pytest.fixture(autouse=True)
+    def disconnected(self, monkeypatch):
+        async def connect(bridge):
+            raise RuntimeError("测试设备未连接")
+
+        monkeypatch.setattr("vrun.device.DeviceBridge.connect", connect)
+
     def test_device_status_is_graceful_without_phone(self, capsys) -> None:
         """没插手机时 :command:`device-status` 必须**正常退出并说明原因**。
 
@@ -118,10 +125,8 @@ class TestDeviceCommands:
         """
         rc = main(["panic-clear"])
         captured = capsys.readouterr()
-        if rc == 2:
-            assert (captured.err or captured.out).strip(), "失败时必须给出原因"
-        # 有设备连着时 rc 应为 0；没有时为 2。两者都不许是「静默 0」
-        assert rc in (0, 2)
+        assert rc == 2
+        assert "测试设备未连接" in captured.err
 
 
 # ══════════════════════════════════════════════════════════════

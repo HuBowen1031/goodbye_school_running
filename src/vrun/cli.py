@@ -29,10 +29,11 @@ from .estimate import (
     EstimateResult,
     estimate,
     golden_rows,
+    profile_for_speed,
 )
 from .geo import to_wgs84
 from .noise import GPSNoise
-from .profile import PRESETS, SpeedProfile
+from .profile import PRESETS
 from .route import Route, circle_route
 
 # 江安校区附近的合成起点。**只用于离线演示**：真实使用时应由 GUI 从地图取点。
@@ -88,13 +89,11 @@ def _print_result(r: EstimateResult) -> None:
 # ══════════════════════════════════════════════════════════════
 
 def _cmd_estimate(args: argparse.Namespace) -> int:
-    profile = SpeedProfile(v_bar=args.speed)
     result = estimate(
         speed_kmh=args.speed,
         distance_m=args.distance,
         noise_level=args.noise,
         sample_rate=args.rate,
-        profile=profile,
     )
     _print_result(result)
     if args.json:
@@ -163,7 +162,7 @@ def _build_engine(args, route):
     """按参数装配好引擎（纯计算，不碰设备）。"""
     from .engine import TrackEngine
 
-    profile = SpeedProfile(v_bar=args.speed)
+    profile = profile_for_speed(args.speed)
     noise = GPSNoise(level=args.noise, sample_rate=args.rate, seed=args.seed)
     return TrackEngine(route, profile, noise, sample_rate=args.rate)
 
@@ -375,26 +374,15 @@ def _cmd_soak(args: argparse.Namespace) -> int:
     """
     import asyncio
 
-    try:
-        from .device import DeviceBridge
-        from .soak import make_long_route, report_lines, soak, write_report
-    except ImportError as exc:
-        print(f"设备层不可用：{exc}", file=sys.stderr)
-        return 2
-
     speed = args.speed if args.speed is not None else 10.0
-
-    route, pv = _build_soak_route(args, speed)
-
-    # ── 离线预览：不碰设备 ──
-    # 「要不要占手机 18 分钟」这个决定，必须能在**不占**的前提下做出。
-    if args.dry_run and pv is None:
+    if args.dry_run and not args.center:
         # 非圆模式没有可推算的预览。静默返回 0 等于告诉调用方
         # 「预览通过了」—— 那比直接报错糟糕得多。
         print("--dry-run 需要配合 --center（圆模式）使用："
               "非圆模式没有可离线推算的预览。", file=sys.stderr)
         return 2
 
+    route, pv = _build_soak_route(args, speed)
     if pv is not None:
         from .preview import preview_lines, rule_table_lines
 
@@ -418,6 +406,13 @@ def _cmd_soak(args: argparse.Namespace) -> int:
         #   用户在地图上什么都看不到 —— 而那等于白连一次手机。
         print("--preset-only 必须配合 --settle（正秒数）使用："
               "预置完要保持一会儿，你才来得及在地图上看一眼。", file=sys.stderr)
+        return 2
+
+    try:
+        from .device import DeviceBridge
+        from .soak import assessment, report_lines, soak, write_report
+    except ImportError as exc:
+        print(f"设备层不可用：{exc}", file=sys.stderr)
         return 2
 
     print("设备层就绪，连线中…")
@@ -482,16 +477,8 @@ def _cmd_soak(args: argparse.Namespace) -> int:
         write_report(rep, args.json)
         print(f"\n报告已写出 {args.json}")
 
-    if args.preset_only:
-        ok = (not rep.error and rep.cleared and rep.preset_lat != 0.0)
-    elif args.to_end:
-        ok = (rep.dropped == 0 and rep.route_completed and rep.cleared
-              and rep.eta_error_s is not None
-              and abs(rep.eta_error_s) < rep.eta_tolerance_s)
-    else:
-        ok = (rep.dropped == 0 and rep.reached_duration
-              and not rep.error and rep.cleared)
-    return 0 if ok else 1
+    _, reasons = assessment(rep)
+    return 1 if reasons else 0
 
 
 def _cmd_geo_check(args: argparse.Namespace) -> int:
@@ -643,8 +630,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:  # noqa: ARG001
     from .ipc import serve
 
     # 提示写到 **stderr**：stdout 是协议通道，写进去会污染 GUI 的解析。
-    print("VRun 侧车已启动，监听 stdin…（当前仅 estimate / device.status 可用）",
-          file=sys.stderr)
+    print("VRun 侧车已启动，监听 stdin…", file=sys.stderr)
     return asyncio.run(serve())
 
 
@@ -782,7 +768,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    import asyncio
+
+    try:
+        return args.func(args)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        print("操作已中断。如已注入位置，请在手机上确认定位恢复。", file=sys.stderr)
+        return 130
+    except (ValueError, OSError) as exc:
+        print(f"操作失败：{exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":  # pragma: no cover

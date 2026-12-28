@@ -40,17 +40,17 @@ echo "▸ 正在清除虚拟定位…"
 # `vrun panic-clear` 自己会处理幂等、隧道建立与失败重试。
 # 不加 PYTHONPATH 的话，源码树下会直接 `No module named vrun` ——
 # 而这恰恰是「崩溃之后才跑」的场景（safety.py 里已踩过一次）。
-PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}" \
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}" \
     "${PY}" -m vrun panic-clear
 RC=$?
 
 if [[ ${RC} -eq 0 ]]; then
-    echo "✓ 已清除。iPhone 定位已回到真实 GPS。"
+    echo "✓ 清除指令已发出。请在 iPhone 地图中确认定位恢复。"
 else
     echo "✗ 清除失败（退出码 ${RC}）。" >&2
     echo "  排查顺序：" >&2
     echo "    1. USB 还插着吗 / 已信任此电脑吗" >&2
     echo "    2. iPhone 屏幕是否已解锁（锁屏时隧道可能建不起来）" >&2
-    echo "    3. 重连一次手机即可清掉 —— 断开 USB 也会恢复真实定位" >&2
+    echo "    3. 重连并解锁设备后重试，用地图确认定位是否恢复" >&2
 fi
 exit ${RC}

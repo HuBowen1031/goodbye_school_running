@@ -23,6 +23,7 @@ import MapKit
 //     而这类「不报错、只是没反应」的 bug 恰恰最需要测试。
 // ══════════════════════════════════════════════════════════════════
 
+@MainActor
 final class PenClickTests: XCTestCase {
 
     private func makeMap() -> PenMapView {
@@ -171,6 +172,7 @@ final class PenClickTests: XCTestCase {
 //        所以这里钉一条结构性断言：绿圈**必须**是具体子类。
 // ══════════════════════════════════════════════════════════════════
 
+@MainActor
 final class GreenDotAnnotationViewTests: XCTestCase {
 
     func testGreenDotIsAConcreteSubclassNotTheAbstractBase() {

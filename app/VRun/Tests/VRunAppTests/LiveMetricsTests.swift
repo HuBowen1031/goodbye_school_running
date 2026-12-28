@@ -23,6 +23,7 @@ import AppKit
 //      直接读 `tests/golden/session_events.json`，两边共用同一份真相。
 // ══════════════════════════════════════════════════════════════════
 
+@MainActor
 final class LiveMetricsTests: XCTestCase {
 
     // MARK: - 基准
@@ -265,11 +266,11 @@ final class LiveMetricsTests: XCTestCase {
     /// —— 而它不报错，只是静静地不动。
     func test当前位置annotation的坐标变化能被KVO观察到() {
         let ann = RouteCanvas.CurrentPositionAnnotation(point: GeoPoint(lat: 30.0, lon: 103.0))
-        var observed = false
-        let token = ann.observe(\.coordinate, options: [.new]) { _, _ in observed = true }
+        let observed = expectation(description: "坐标变化触发 KVO")
+        let token = ann.observe(\.coordinate, options: [.new]) { _, _ in observed.fulfill() }
         ann.coordinate = CLLocationCoordinate2D(latitude: 30.1, longitude: 103.1)
         token.invalidate()
-        XCTAssertTrue(observed, "coordinate 不是 KVO-compliant —— MapKit 不会跟着动")
+        wait(for: [observed], timeout: 1)
     }
 }
 

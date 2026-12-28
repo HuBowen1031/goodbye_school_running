@@ -321,3 +321,53 @@ def test_injection_error_message_has_coordinates():
     """注入失败必须报出**是哪一点** —— 否则无法定位轨迹上的洞。"""
     msg = str(InjectionError("注入 30.55000,103.99000 失败（已重试 2 次）：timeout"))
     assert "30.55000" in msg and "103.99000" in msg
+
+
+async def test_status_only_close_does_not_change_location(validation_only_bridge):
+    bridge = validation_only_bridge
+    calls = []
+
+    async def record_clear():
+        calls.append("clear")
+        return True
+
+    bridge.clear = record_clear
+    await bridge.aclose()
+    assert not calls
+
+
+async def test_failed_tunnel_allows_retry(monkeypatch):
+    bridge = DeviceBridge()
+
+    async def noop():
+        pass
+
+    async def fail():
+        bridge._tunnel_attempted = True
+        raise RuntimeError("测试隧道失败")
+
+    monkeypatch.setattr(bridge, "_connect_lockdown", noop)
+    monkeypatch.setattr(bridge, "_ensure_ddi", noop)
+    monkeypatch.setattr(bridge, "_ensure_tunnel", fail)
+    with pytest.raises(RuntimeError, match="测试隧道失败"):
+        await bridge.connect()
+    assert not bridge._tunnel_attempted
+    assert not bridge.status().connected
+
+
+async def test_refresh_detects_removed_device():
+    bridge = DeviceBridge()
+
+    class Disconnected:
+        async def get_value(self, key):
+            raise ConnectionError("USB 已断开")
+
+        async def close(self):
+            pass
+
+    bridge._lockdown = Disconnected()
+    bridge._set_status(connected=True, phase="ready")
+    with pytest.raises(DeviceNotFound, match="已断开"):
+        await bridge.refresh()
+    assert not bridge.status().connected
+    assert bridge._lockdown is None

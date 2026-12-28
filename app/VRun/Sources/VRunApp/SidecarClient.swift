@@ -15,6 +15,7 @@ import Foundation
 // ══════════════════════════════════════════════════════════════════
 
 /// 侧车连接的一侧崩溃时的回调。
+@MainActor
 protocol SidecarClientDelegate: AnyObject {
     func sidecar(_ c: SidecarClient, didReceive event: SidecarEvent)
     func sidecar(_ c: SidecarClient, didReceive result: EstimateResult)
@@ -57,7 +58,10 @@ final class SidecarClient: NSObject, ObservableObject {
 
     // MARK: - 初始化
 
-    init(repoRoot: URL) {
+    private let arguments: [String]
+
+    init(repoRoot: URL, arguments: [String] = ["-m", "vrun", "serve"]) {
+        self.arguments = arguments
         self.repoRoot = repoRoot
         super.init()
     }
@@ -72,7 +76,7 @@ final class SidecarClient: NSObject, ObservableObject {
     private func resolvePython() throws -> String {
         let script = repoRoot.appendingPathComponent("scripts/resolve_python.sh")
         guard FileManager.default.isExecutableFile(atPath: script.path) else {
-            throw SidecarError(message: "找不到可执行的 \(script.path)\n请确认 VRun.app 与仓库的相对位置没变。")
+            throw SidecarError(message: "找不到可执行的 \(script.path)\n请重新构建 VRun.app，检查侧车资源是否完整。")
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
@@ -102,10 +106,12 @@ final class SidecarClient: NSObject, ObservableObject {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: python)
             // -m vrun serve：GUI 唯一会调的子命令
-            p.arguments = ["-m", "vrun", "serve"]
+            p.arguments = arguments
             p.currentDirectoryURL = repoRoot
             // 让 `import vrun` 找到 src/，无需 pip install
             var env = ProcessInfo.processInfo.environment
+            // 运行时不能向已签名的应用资源目录写入 __pycache__。
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
             env["PYTHONPATH"] = repoRoot.appendingPathComponent("src").path
             env["PYTHONUNBUFFERED"] = "1"      // 关掉缓冲，保证实时
             p.environment = env
@@ -123,14 +129,14 @@ final class SidecarClient: NSObject, ObservableObject {
             inPipe = toSidecar
             outPipe = fromSidecar
             state = .running
-            log(.success, "侧车已连接")
 
             readLoop(fromSidecar.fileHandleForReading)
 
             // 侧车意外退出时要让 UI 知道，而不是默默卡住
             p.terminationHandler = { [weak self] proc in
                 Task { @MainActor [weak self] in
-                    guard let self, self.state.isRunning else { return }
+                    guard let self, self.process === proc, self.state.isRunning else { return }
+                    self.releasePipes()
                     let code = proc.terminationStatus
                     self.log(.error, "侧车意外退出（码 \(code)）")
                     self.state = .failed("侧车退出，码 \(code)")
@@ -146,39 +152,37 @@ final class SidecarClient: NSObject, ObservableObject {
     private var isFailed: Bool { if case .failed = state { return true }; return false }
 
     func stop() {
-        // 关闭 stdin → 侧车读到 EOF → 自行退出（works.md §4.2）
-        try? inPipe?.fileHandleForWriting.close()
-        if let p = process, p.isRunning {
-            p.terminate()
-            // 给 1 秒优雅退出，之后再强杀
-            let deadline = Date().addingTimeInterval(1.0)
-            while p.isRunning && Date() < deadline {
-                usleep(50_000)
-            }
-            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
-        }
-        process = nil; inPipe = nil; outPipe = nil; reader = nil
+        // EOF 交给侧车的 finally。强杀会中断正在执行的设备清理。
+        releasePipes()
         state = .stopped
-        log(.info, "侧车已关闭")
     }
 
-    // MARK: - 收发
+    private func releasePipes() {
+        try? inPipe?.fileHandleForWriting.close()
+        reader?.readabilityHandler = nil
+        process = nil
+        inPipe = nil
+        outPipe = nil
+        reader = nil
+        buffer.removeAll()
+    }
 
-    func send(_ cmd: Command) {
-        guard let fh = inPipe?.fileHandleForWriting else {
+    @discardableResult
+    func send(_ cmd: Command) -> Bool {
+        guard state.isRunning, let fh = inPipe?.fileHandleForWriting else {
             log(.error, "发送失败：侧车未连接")
-            return
-        }
-        guard let data = try? JSONEncoder().encode(cmd) else {
-            log(.error, "命令编码失败：\(cmd.command)")
-            return
+            return false
         }
         do {
+            var data = try JSONEncoder().encode(cmd)
+            data.append(0x0A)
             try fh.write(contentsOf: data)
-            try fh.write(contentsOf: Data("\n".utf8))
             log(.debug, "→ \(cmd.command)")
+            return true
         } catch {
-            log(.error, "写入失败：\(error.localizedDescription)")
+            releasePipes()
+            state = .failed("发送失败：\(error.localizedDescription)")
+            return false
         }
     }
 
@@ -190,12 +194,16 @@ final class SidecarClient: NSObject, ObservableObject {
             let chunk = h.availableData
             guard !chunk.isEmpty else {
                 Task { @MainActor [weak self] in
+                    guard self?.reader === h else { return }
                     self?.reader?.readabilityHandler = nil
                     self?.reader = nil
                 }
                 return
             }
-            Task { @MainActor [weak self] in self?.consume(chunk) }
+            Task { @MainActor [weak self] in
+                guard self?.reader === h else { return }
+                self?.consume(chunk)
+            }
         }
     }
 

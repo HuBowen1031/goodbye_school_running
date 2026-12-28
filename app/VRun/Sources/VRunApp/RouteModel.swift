@@ -102,14 +102,48 @@ final class RouteModel: ObservableObject {
     @discardableResult
     func scaled(to targetM: Double) -> Bool {
         guard points.count >= 2, totalLengthM > 0, targetM > 0 else { return false }
-        let factor = targetM / totalLengthM
-        // ★ 锚点 = 第一个点（起点），不是质心。
-        let aLat = points[0].lat
-        let aLon = points[0].lon
-        points = points.map { GeoPoint(lat: aLat + ($0.lat - aLat) * factor,
-                                       lon: aLon + ($0.lon - aLon) * factor) }
-        recompute()
-        return true
+        let start = points[0]
+        var factor = targetM / totalLengthM
+        for _ in 0..<8 {
+            let candidate = points.map { p in
+                GeoPoint(lat: start.lat + (p.lat - start.lat) * factor,
+                         lon: start.lon + (p.lon - start.lon) * factor)
+            }
+            guard candidate.allSatisfy({ (-90...90).contains($0.lat) && (-180...180).contains($0.lon) })
+                else { return false }
+            let length = zip(candidate, candidate.dropFirst()).reduce(0.0) {
+                $0 + Self.haversine($1.0, $1.1)
+            }
+            if abs(length - targetM) < 0.0001 {
+                points = candidate
+                recompute()
+                return true
+            }
+            factor *= targetM / length
+        }
+        return false
+    }
+
+    /// 仅裁掉超出目标的尾段，已有拐点保持不动。
+    @discardableResult
+    func trim(to targetM: Double) -> Bool {
+        guard targetM > 0, targetM < totalLengthM else { return false }
+        var remaining = targetM
+        for i in 1..<points.count {
+            let a = points[i - 1], b = points[i]
+            let segment = Self.haversine(a, b)
+            if remaining > segment {
+                remaining -= segment
+                continue
+            }
+            let ratio = remaining / segment
+            let end = GeoPoint(lat: a.lat + ratio * (b.lat - a.lat),
+                               lon: a.lon + ratio * (b.lon - a.lon))
+            points = Array(points.prefix(i)) + [end]
+            recompute()
+            return true
+        }
+        return false
     }
 
     // MARK: - 度量

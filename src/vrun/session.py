@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
@@ -132,6 +133,9 @@ class RunSession:
     #: ``phase`` 是对外报告的状态，``stop()`` 里必须**先置这个再等线程**，
     #: 而那一刻 phase 还该保持 RUNNING 才对。合成一个字段会让「停止」失效。
     _stop_requested: bool = False
+    _paused_at: Optional[float] = None
+    _paused_s: float = 0.0
+    owner: Optional[asyncio.Task] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         self._guard = SafetyGuard(self.bridge)
@@ -145,7 +149,11 @@ class RunSession:
 
     @property
     def editable(self) -> bool:
-        return self.phase in Phase.EDITABLE
+        return self.phase in Phase.EDITABLE and (self._task is None or self._task.done())
+
+    @property
+    def needs_cleanup(self) -> bool:
+        return self._guard.armed
 
     @property
     def samples(self) -> list[Sample]:
@@ -162,7 +170,10 @@ class RunSession:
                 f"当前状态「{self.phase}」下不能改路线"
                 "（会话进行中改路线会让弧长积分断裂，works.md §5.7）"
             )
-        self.route = Route([(p[0], p[1]) for p in points])
+        for lat, lon in points:
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                raise SessionError("路线坐标越界，请按 [纬度, 经度] 传入 WGS-84 坐标")
+        self.route = Route(points)
         self._samples.clear()
         self.stats = None
         self.phase = Phase.IDLE
@@ -180,13 +191,16 @@ class RunSession:
                 f"当前状态「{self.phase}」下不能改参数"
                 "（跑到一半改速度会让弧长积分断裂，轨迹出现不连续跳变）"
             )
+        self._set_config(profile=profile, noise=noise, sample_rate=sample_rate)
+
+    def _set_config(self, *, profile=None, noise=None, sample_rate=None) -> None:
+        if sample_rate is not None and (not math.isfinite(sample_rate) or sample_rate <= 0):
+            raise SessionError(f"采样率必须为正，收到 {sample_rate}")
         if profile is not None:
             self.profile = profile
         if noise is not None:
             self.noise = noise
         if sample_rate is not None:
-            if sample_rate <= 0:
-                raise SessionError(f"采样率必须为正，收到 {sample_rate}")
             self.sample_rate = float(sample_rate)
 
     # ── 状态机 ──────────────────────────────────────────────
@@ -206,7 +220,21 @@ class RunSession:
         engine = self._build_engine()
         lat, lon, _ = self.route.point_at(0.0)
 
-        await self.bridge.set_location(lat, lon)
+        self._stop_requested = False
+        self._paused_at = None
+        self._paused_s = 0
+        self._consecutive_injection_failures = self.injection_degraded = 0
+        self._samples.clear()
+        self.stats = None
+        # 预置本身就是一次注入。此时 GUI 也可能被关闭。
+        if self._guard.cleaned:
+            self._guard = SafetyGuard(self.bridge)
+        self._guard.arm(owner=self.owner or asyncio.current_task())
+        try:
+            await self.bridge.set_location(lat, lon)
+        except (Exception, asyncio.CancelledError):
+            self.phase = Phase.FAILED
+            raise
         self.phase = Phase.PREPARED
         await self._emit("device", phase=self.phase, prepared_at=[lat, lon])
         await self._emit("progress", **self._progress(0.0, lat, lon, engine))
@@ -222,7 +250,7 @@ class RunSession:
             "target_m": self.route.length(),
         }
 
-    async def start(self) -> dict:
+    async def start(self, *, profile=None, noise=None, sample_rate=None) -> dict:
         """``run.start`` —— 开始推进。
 
         引擎跑在工作线程上；本协程立刻返回，事件循环继续服务 GUI。
@@ -232,15 +260,13 @@ class RunSession:
                 f"必须先 run.prepare 再 run.start（当前「{self.phase}」）"
             )
 
+        # 兼容在 run.start 才传入剖面的客户端。线程启动后禁止再改。
+        self._set_config(profile=profile, noise=noise, sample_rate=sample_rate)
         engine = self._build_engine()
         self._loop = asyncio.get_running_loop()
         self._samples.clear()
         self.stats = None
         self._t0 = time.monotonic()
-
-        # ★ 保险必须在**开跑之前**装上。
-        #   反过来的话，「引擎刚起来就崩」这个窗口里没有任何保险兜底。
-        self._guard.arm()
 
         self.phase = Phase.RUNNING
         await self._emit("device", phase=self.phase)
@@ -253,6 +279,7 @@ class RunSession:
     async def pause(self) -> dict:
         if self.phase != Phase.RUNNING:
             raise SessionError(f"当前状态「{self.phase}」下不能暂停")
+        self._paused_at = time.monotonic()
         self.phase = Phase.PAUSED
         await self._emit("device", phase=self.phase)
         return {"phase": self.phase}
@@ -260,6 +287,8 @@ class RunSession:
     async def resume(self) -> dict:
         if self.phase != Phase.PAUSED:
             raise SessionError(f"当前状态「{self.phase}」下不能恢复")
+        self._paused_s += time.monotonic() - self._paused_at
+        self._paused_at = None
         self.phase = Phase.RUNNING
         await self._emit("device", phase=self.phase)
         return {"phase": self.phase}
@@ -284,16 +313,19 @@ class RunSession:
         await self._emit("device", phase=self.phase)
         return {"phase": self.phase, "stats": self._stats_dict()}
 
-    async def cleanup(self) -> dict:
+    async def cleanup(self, *, close: bool = True) -> dict:
         """``device.cleanup`` —— 清除虚拟定位并关闭通道。
 
         走 :class:`SafetyGuard` 而不是直接 ``bridge.clear()`` ——
         幂等标记位是唯一真相源。
         """
+        self._stop_requested = True
         await self._wait_task()
         cleared = await self._guard.acleanup()
-        await self.bridge.aclose()
-        self.phase = Phase.CLEANED
+        self._guard.disarm()
+        if close or not cleared:
+            await self.bridge.aclose()
+        self.phase = Phase.CLEANED if cleared else Phase.FAILED
         await self._emit("device", phase=self.phase, cleared=cleared)
         return {"phase": self.phase, "cleared": cleared, "stats": self._stats_dict()}
 
@@ -310,6 +342,7 @@ class RunSession:
             self.stats = engine.run(
                 on_sample=self._on_sample_blocking,
                 sleeper=self._sleeper,
+                clock=self._active_clock,
             )
             self.phase = Phase.STOPPED
             self._submit_coro(self._emit("device", phase=self.phase))
@@ -323,7 +356,7 @@ class RunSession:
         finally:
             # 无论怎么结束都要把统计发出去 —— 否则 GUI 永远停在「运行中」
             self._submit_coro(self._emit("progress", **self._progress(
-                self.stats.duration_s if self.stats else 0.0,
+                self._samples[-1].t if self._samples else 0.0,
                 *self._last_position())))
 
     def _on_sample_blocking(self, sample: Sample) -> None:
@@ -341,6 +374,8 @@ class RunSession:
            统计照算 —— 但手机上**一个点都不会动**，一切看起来都正常。
            ``test_on_sample_waits_for_injection`` 钉的就是这一条。
         """
+        # 上个点的注入耗时超过采样周期时，引擎可能跳过 sleeper。
+        self._sleeper(0)
         self._samples.append(sample)
 
         # ① 注入。
@@ -397,6 +432,7 @@ class RunSession:
         try:
             fut.result(timeout=self._inject_timeout())
         except Exception as exc:
+            fut.cancel()
             if strict:
                 raise
             log.warning("从工作线程回传事件失败：%r", exc)
@@ -414,6 +450,10 @@ class RunSession:
         """
         return max(self.bridge.set_timeout * (self.bridge.set_retries + 1) + 5.0, 15.0)
 
+    def _active_clock(self) -> float:
+        """暂停期间冻结引擎时钟，恢复后不会一次补跑整段暂停时间。"""
+        return (self._paused_at or time.monotonic()) - self._paused_s
+
     def _sleeper(self, gap: float) -> None:
         """可中断的等待 —— :meth:`TrackEngine.run` 的 ``sleeper`` 注入点。
 
@@ -423,14 +463,14 @@ class RunSession:
         ⚠️ 必须**分小片轮询**。整段 ``time.sleep(gap)`` 会让暂停迟 1 s、
         停止迟 1 s —— 而「停止迟 1 s」意味着**多注入一个点**。
         """
-        deadline = time.monotonic() + max(gap, 0.0)
+        deadline = self._active_clock() + max(gap, 0.0)
         while True:
             if self._stop_requested or self.phase in (Phase.STOPPED, Phase.CLEANED):
                 raise _StopRun()
             if self.phase == Phase.PAUSED:
                 time.sleep(0.05)
                 continue
-            remaining = deadline - time.monotonic()
+            remaining = deadline - self._active_clock()
             if remaining <= 0:
                 return
             time.sleep(min(0.05, remaining))
@@ -456,7 +496,7 @@ class RunSession:
         if self.route is None:
             raise SessionError("还没设置路线（先发 route.set）")
         if self.profile is None:
-            raise SessionError("还没设置速度剖面（先发 run.start 的 profile）")
+            raise SessionError("还没设置速度剖面，请在预置前配置速度")
         if self.noise is None:
             self.noise = GPSNoise(level="realistic", sample_rate=self.sample_rate, seed=0)
         return TrackEngine(self.route, self.profile, self.noise, self.sample_rate)
@@ -537,26 +577,16 @@ class RunSession:
         if self._task is None:
             return
         try:
-            await asyncio.wait_for(asyncio.shield(self._task), timeout=5.0)
+            await asyncio.wait_for(asyncio.shield(self._task), timeout=self._inject_timeout() + 1)
         except asyncio.TimeoutError:
-            log.warning("引擎线程未在 5 s 内结束，仍继续清理")
-        except Exception:
-            pass          # 引擎自己已经报过错了
+            raise SessionError("引擎尚未停止，无法确认清理，请重试或执行 scripts/panic-clear.sh")
         self._task = None
 
     async def wait_until_finished(self, timeout: float) -> bool:
         """等引擎线程**真的跑完**。返回是否等到了。
 
-        ★ 与 :meth:`_wait_task` 的区别不是「多等一会儿」，而是**用途不同**
-
-        ``_wait_task`` 是会话内部的**快路径**：调用它之前（``stop`` /
-        ``cleanup``）已经先置了停止标志，引擎会在一两个采样周期内退出，
-        所以 5 秒足够。它**故意不等** —— 引擎还在正常跑的时候，
-        5 秒后它就返回，调用方若接着去清理，就会出现「引擎仍在注入，
-        位置却被清掉」的竞态（findings **F15** 实测踩过）。
-
-        而外部要等的是「一次 18 分钟的运行自然跑到终点」，
-        这种情况下 5 秒显然不够，必须显式给一个够长的 ``timeout``。
+        停止和清理时只等一次注入的重试预算。等待自然到达终点时，
+        应根据整场预计用时设置超时（F15）。
 
         :param timeout: 最多等多少秒。
         :return: ``True`` = 等到了；``False`` = 超时或引擎抛异常。

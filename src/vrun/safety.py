@@ -31,6 +31,9 @@
 
     本模块的解法是二选一，且**都记进日志、不静默**：
 
+    会话已指定持有任务时，信号会请求取消该任务，由 finally 在循环内异步清理。
+    其余同步入口按以下顺序处理。
+
     ① 主循环还活着 → 把协程丢回主循环，等它跑完（限时）。
     ② 主循环已死 → 起一个**短命子进程**执行 ``python -m vrun panic-clear``。
 
@@ -84,6 +87,8 @@ class SafetyGuard:
         self._armed = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._prev_handlers: dict[int, object] = {}
+        self._owner: Optional[asyncio.Task] = None
+        self._shutdown_requested = False
 
     # ── 只读状态 ────────────────────────────────────────────
 
@@ -98,7 +103,7 @@ class SafetyGuard:
 
     # ── 装保险 ──────────────────────────────────────────────
 
-    def arm(self) -> None:
+    def arm(self, owner: Optional[asyncio.Task] = None) -> None:
         """注册 atexit + SIGINT / SIGTERM 处理器。**可重复调用，只生效一次。**
 
         必须在 event loop **运行中**调用（在协程里），才能抓到 loop 句柄；
@@ -107,6 +112,8 @@ class SafetyGuard:
         if self._armed:
             return
 
+        self._owner = owner
+        self._shutdown_requested = False
         atexit.register(self._on_atexit)
 
         try:
@@ -270,6 +277,13 @@ class SafetyGuard:
 
         :param rethrow: 置 ``False`` 可只跑清理不重抛信号（测试用）。
         """
+        # 主线程不能同步等自己的事件循环。持有会话的任务在 finally 中
+        # 先停止注入，再清理。重复信号不应打断正在执行的清理。
+        if self._owner and not self._owner.done() and self._loop and self._loop.is_running():
+            if not self._shutdown_requested:
+                self._shutdown_requested = True
+                self._loop.call_soon_threadsafe(self._owner.cancel)
+            return
         log.info("收到信号 %s，执行清理", signum)
         try:
             self.cleanup()
@@ -292,14 +306,9 @@ class SafetyGuard:
             return
         self.cleanup()
 
-    def _restore_handlers(self) -> None:
-        """把保险**整体拆除**：signal 处理器还原 + atexit 注销。
-
-        正常流程用不到它（进程要退出了，保险本来就要留着）。
-        但测试里必须能拆：否则上一个测试 arm 的 guard 会在**解释器退出时**
-        真的触发第②条保险，拖出一个真子进程 —— 测试输出被污染，
-        而且它是在测别的用例时炸的，排查起来极其难。
-        """
+    def disarm(self) -> None:
+        """会话清理后恢复信号处理器，避免长驻侧车保留旧会话。"""
+        self._owner = None
         for sig, prev in self._prev_handlers.items():
             try:
                 signal.signal(sig, prev)  # type: ignore[arg-type]
@@ -311,3 +320,5 @@ class SafetyGuard:
         except Exception:
             pass
         self._armed = False
+
+    _restore_handlers = disarm

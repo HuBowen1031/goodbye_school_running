@@ -226,6 +226,15 @@ class EstimateResult:
         return format_duration(self.eta_closed_form_s)
 
 
+def profile_for_speed(speed_kmh: float, profile: Optional[SpeedProfile] = None) -> SpeedProfile:
+    """预览和实际运行共用速度设置。测试速度上下界时关闭硬夹紧。"""
+    if not math.isfinite(speed_kmh) or speed_kmh <= 0:
+        raise ValueError(f"速度必须为正，收到 {speed_kmh}")
+    base = profile or SpeedProfile()
+    return replace(base, v_bar=speed_kmh,
+                   clamp_enabled=base.clamp_enabled and V_MIN < speed_kmh < V_MAX)
+
+
 def estimate(
     speed_kmh: float,
     distance_m: float = D_MIN_M,
@@ -242,23 +251,17 @@ def estimate(
     """
     if speed_kmh <= 0.0:
         raise ValueError(f"速度必须为正，收到 {speed_kmh}")
-    if distance_m <= 0.0:
+    if not math.isfinite(distance_m) or distance_m <= 0.0:
         raise ValueError(f"距离必须为正，收到 {distance_m}")
-    if sample_rate <= 0.0:
+    if not math.isfinite(sample_rate) or sample_rate <= 0.0:
         raise ValueError(f"采样率必须为正，收到 {sample_rate}")
     _ = seed  # 见 docstring：签名对齐用
 
     dt = 1.0 / sample_rate
     sigma_v = sigma_apparent(dt, noise_level)
 
-    base = profile if profile is not None else SpeedProfile()
-
-    # ⚠️ 贴线设定（6.0 / 17.0）必须**关闭夹紧**。
-    # 夹紧的本职是防止「剖面本身」把速度推出窗口；但贴线测试正是要观察
-    # 越界行为，此时夹紧会让测不出边界（works.md §3.2 末尾的 ⚠️）。
-    is_edge = speed_kmh <= V_MIN or speed_kmh >= V_MAX
-    clamp = (not is_edge) and base.clamp_enabled
-    prof = replace(base, v_bar=speed_kmh, clamp_enabled=clamp)
+    prof = profile_for_speed(speed_kmh, profile)
+    clamp = prof.clamp_enabled
 
     eta_naive = distance_m / (speed_kmh * KMH_TO_MS)
     eta_exact = prof.expected_duration(distance_m)

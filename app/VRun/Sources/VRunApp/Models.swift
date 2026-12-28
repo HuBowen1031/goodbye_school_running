@@ -42,8 +42,11 @@ enum NoiseLevel: String, Codable, CaseIterable, Identifiable {
 /// 一条发往侧车的命令。`command` 字段是分派键。
 struct Command: Encodable {
     let command: String
-    var payload: [String: Double]?
-    var text: [String: String]?
+    var speed: Double?
+    var distance: Double?
+    var noise: NoiseLevel?
+    var sampleRate: Double?
+    var seed: Int?
     var points: [[Double]]?
 
     enum Name {
@@ -58,33 +61,28 @@ struct Command: Encodable {
         static let estimate      = "estimate"
     }
 
-    // 固定编码键名，避免 Swift 字典键顺序带来的无谓差异
+    // Python 直接在消息顶层取参数，所有命令共用同一套字段和单位。
     enum CodingKeys: String, CodingKey {
-        case command, payload, text, points
+        case command, speed, distance, noise, seed, points
+        case sampleRate = "sample_rate"
     }
 
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(command, forKey: .command)
-        try c.encodeIfPresent(payload, forKey: .payload)
-        try c.encodeIfPresent(text, forKey: .text)
-        try c.encodeIfPresent(points, forKey: .points)
-    }
-
-    /// 面板预览。**不触碰设备**（works.md §5.7）。
     static func estimate(speed: Double, distance: Double,
                          noise: NoiseLevel, sampleRate: Double, seed: Int = 0) -> Command {
-        Command(command: Name.estimate, payload: [
-            "speed": speed, "distance": distance,
-            "sample_rate": sampleRate, "seed": Double(seed),
-        ], text: ["noise": noise.rawValue], points: nil)
+        Command(command: Name.estimate, speed: speed, distance: distance,
+                noise: noise, sampleRate: sampleRate, seed: seed)
+    }
+
+    static func prepare(speed: Double, noise: NoiseLevel, sampleRate: Double) -> Command {
+        Command(command: Name.runPrepare, speed: speed, noise: noise,
+                sampleRate: sampleRate, seed: 0)
     }
 
     static func deviceStatus() -> Command { Command(command: Name.deviceStatus) }
     static func deviceCleanup() -> Command { Command(command: Name.deviceCleanup) }
 
     static func routeSet(_ points: [[Double]]) -> Command {
-        Command(command: Name.routeSet, payload: nil, text: nil, points: points)
+        Command(command: Name.routeSet, points: points)
     }
 }
 
@@ -163,6 +161,9 @@ struct SidecarEvent: Decodable {
     let code: String?
     let message: String?
     let hint: String?
+    let command: String?
+    let routePoints: Int?
+    let cleared: Bool?
     let connected: Bool?
     let ddiMounted: Bool?
     let tunnelUp: Bool?
@@ -209,7 +210,8 @@ struct SidecarEvent: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case event, code, message, hint
-        case connected
+        case connected, cleared, command
+        case routePoints = "route_points"
         case ddiMounted = "ddi_mounted"
         case tunnelUp = "tunnel_up"
         case streaming
@@ -249,7 +251,54 @@ struct GeoPoint: Codable, Identifiable, Equatable {
         self.title = title
     }
 
-    var pair: [Double] { [lon, lat] }   // GeoJSON 惯例：lon 在前
+    var pair: [Double] { [lat, lon] }   // route.set 与路线文件都使用纬度在前
+}
+
+/// 仅用于地图输入和图层显示。路线模型、里程计算与设备通信统一使用 WGS-84。
+/// 公式、适用范围与 src/vrun/geo.py 一致。矩形范围无法区分邻国，非高德底图可选原始坐标。
+enum MapCoordinates: String {
+    case gcj02, wgs84
+
+    private func needsConversion(_ point: GeoPoint) -> Bool {
+        self == .gcj02 && (72.004...137.8347).contains(point.lon)
+            && (0.8293...55.8271).contains(point.lat)
+    }
+
+    /// 将地图落点反算到 GPS 坐标。每次迭代都从原始落点消去当地偏移。
+    func toGPS(_ point: GeoPoint) -> GeoPoint {
+        guard needsConversion(point) else { return point }
+        var gps = point
+        for _ in 0..<6 {
+            let projected = toMap(gps)
+            gps.lat += point.lat - projected.lat
+            gps.lon += point.lon - projected.lon
+        }
+        return gps
+    }
+
+    func toMap(_ gps: GeoPoint) -> GeoPoint {
+        guard needsConversion(gps) else { return gps }
+        let x = gps.lon - 105
+        let y = gps.lat - 35
+        let pi = Double.pi
+        let ripple = 20 * (sin(6 * x * pi) + sin(2 * x * pi))
+        var north = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x))
+        north += (ripple + 20 * sin(y * pi) + 40 * sin(y * pi / 3)) * 2 / 3
+        north += (160 * sin(y * pi / 12) + 320 * sin(y * pi / 30)) * 2 / 3
+        var east = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * sqrt(abs(x))
+        east += (ripple + 20 * sin(x * pi) + 40 * sin(x * pi / 3)) * 2 / 3
+        east += (150 * sin(x * pi / 12) + 300 * sin(x * pi / 30)) * 2 / 3
+
+        let a = 6_378_245.0
+        let e2 = 0.00669342162296594323
+        let lat = gps.lat * pi / 180
+        let m = 1 - e2 * sin(lat) * sin(lat)
+        let radius = a / sqrt(m)
+        var result = gps
+        result.lat += north * 180 / (radius * (1 - e2) / m * pi)
+        result.lon += east * 180 / (radius * cos(lat) * pi)
+        return result
+    }
 }
 
 // MARK: - 日志（草图左下面板）

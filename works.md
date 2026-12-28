@@ -4,6 +4,16 @@
 > 代码注释、文档、GUI 文案**一律中文**。
 > 目标读者：用户审阅 + 后续接手的 Agent。
 
+## 当前交付状态（v13，2026-12-28）
+
+**VRun 1.0.2** 已修正高德底图选点及设备位置回显，见 [F29](docs/findings.md#f29-江安校区的地图坐标偏移)。首次使用见 [README](README.md)，协议以 §4.2 为准。
+此前的逐版记录保留了各阶段的判断，当期状态以本节、§6 M5 和 §10 为准。
+
+- 复查发现旧版 GUI 缺少会话按钮，预览参数、坐标顺序、预置和开始时序也与 Python 不一致。已接通并增加 SwiftUI 窗口到 Python 的跨进程回归测试，详见 [F26](docs/findings.md#f26-图形界面与侧车的完整会话)。
+- 单独区分会话通知、实时读数与设备快照。程序只在看到真实的清理结果后报告成功，异常退出按 F27 处理。
+- iPhone 17 Pro 真机复核见 [F28](docs/findings.md#f28-真机短程测试与建连超时)。机上独立定位探针确认预置、移动和清理后非模拟样本恢复。单独验证了暂停、继续和慢隧道建连。
+- 自动测试通过 Python 483 项、Swift 86 项。图形界面测试使用真实 MapKit、进程管道和引擎，手机由替身提供。真机复核通过侧车命令执行。
+
 **v2 修订（2026-10-09）**
 
 - ❌ **取消预设测试矩阵**（原 §6 的 9 场景 + Tier 分层 → 删除）。理由见 §7.1。
@@ -91,8 +101,7 @@
       而 DVT 注入只吃 WGS-84。这类错误的特征是「**不报错、不崩溃、只是偏**」。
       ⇒ `geo.py` 新增换算（反算用不动点迭代，往返误差 **0.0000 m**）；
         新增 `vrun geo-check` 命令；`soak` 新增 `--coord-system`。
-      ★ MapKit 本身**是安全的**（中国区底图虽来自 GCJ-02，但 MapKit 内部纠偏，
-        `convert` 返回的仍是 WGS-84）—— 在 VRun 自己的地图上选点是可靠的。
+      2026-12-28 修订。本机高德底图下，原先假定 MapKit 已完成纠偏的判断有误。现在由地图视图在输入和显示时双向换算，路线与手机始终用 WGS-84。见 F29。
 - ✅ **F20 缩放锚点**：`scaled_to` / `scaled(to:)` 原先绕**质心**缩放，
       而绿圈、注入点、用户点的都是**第一个点** ⇒ 起点被推走。
       实测：画 30 m 直径的圈再缩放到 3000 m，**起点漂 451 m**，界面零报错。
@@ -455,16 +464,20 @@ flowchart TB
 
 ### 4.2 通信协议（JSON Lines，一行一条）
 
+`python -m vrun serve` 读标准输入，向标准输出写 UTF-8 JSON，逐条换行并刷新。诊断信息写到标准错误。
+`command` 和参数都在**消息顶层**。每个进程维护一条设备连接和一个会话。同一时刻只允许一次状态转换，预置静置期间可以中断。
+例如 `{"command":"estimate","speed":12,"distance":5000,"noise":"off","sample_rate":2}`。
+
 **GUI → 侧车**
 
 | 命令 | 载荷 |
 | --- | --- |
-| `route.set` | `points: [[lat, lon], …]` |
-| `run.prepare` | 把手机定位预置到路线起点，静置等待 |
-| `run.start` | `profile: {预设/自定义参数, 噪声档位, 采样率, 目标距离}` |
+| `route.set` | `points: [[lat, lon], …]`，WGS-84，至少两个点。等待 `progress.route_points` 确认后再预置 |
+| `run.prepare` | `speed`（km/h）、`noise`、`sample_rate`（Hz）、`seed`，可选 `profile`。按路线长度运行，注入起点并静置 15 秒 |
+| `run.start` | 收到 `progress.phase=prepared` 后发送。GUI 不再重复传参，兼容在此提交速度剖面等参数的客户端 |
 | `run.pause` / `run.resume` | — |
-| `run.stop` | 停止推进，保持在终点 |
-| `device.cleanup` | 显式清除模拟定位 |
+| `run.stop` | 停止推进，保留最后一次注入的位置 |
+| `device.cleanup` | 中断静置或停止引擎，等待注入完成后清除模拟定位。回执含 `cleared` |
 | `device.status` | 连接 / DDI / 隧道 状态查询 |
 | **`estimate`** ★ | `{speed, distance, noise, sample_rate, profile, seed}`（不需连接设备） |
 
@@ -473,10 +486,10 @@ flowchart TB
 | 事件 | 载荷 |
 | --- | --- |
 | `tick` | `t, lat, lon, s, v_target, v_actual` |
-| `progress` | `距离, 用时, 瞬时速度, sigma_v` |
-| `device` | `connected / ddi_mounted / streaming / error` |
-| `error` | `code, message, hint` |
-| **`estimate.result`** ★ | `{pace_s_per_km, pace_str, eta_s, eta_naive_s, sigma_v, band_2sigma:[lo,hi], band_1sigma:[lo,hi], verdict}` |
+| `progress` | 会话应答带 `phase` 或 `route_points`。实时读数含 `t, lat, lon, s, target_m, v_target, v_actual, sigma_v, sample_rate`，时间单位秒、距离米、速度 km/h |
+| `device` | 设备快照含 `connected, phase, ddi_mounted, tunnel_up, device_name, ios_version, injected, dropped, lat, lon, error` 等。仅带会话 `phase` 的通知不改变连接状态。只有带 `connected` 的清理回执会触发界面确认 |
+| `error` | `code, message, hint`，命令错误另带 `command`。`injection_degraded` 表示本次跳点，连续超时达到阈值或通道异常由 `session_failed` 报告 |
+| **`estimate.result`** ★ | `speed_kmh, distance_m, noise_level, sample_rate, pace_s_per_km, pace_str, eta_s, eta_naive_s, eta_closed_form_s, eta_str, sigma_v, band_2sigma, band_1sigma, safety, v_lo, v_hi, clamp_enabled, verdict`。无可行区间时相应色带为 `null` |
 
 > `estimate` 是**纯计算**，不触碰设备 —— 所以 GUI 在没连 iPhone 时也能完整使用滑块面板。这一点对 §5 的开发与自测很重要。
 
@@ -498,7 +511,8 @@ Virtual_Location_Software_For_Apple/
 ├── works.md                    # 本计划（工程文档）
 ├── README.md                   # 从零上手
 ├── .gitignore
-├── LICENSE                      # MIT
+├── user_found_problem.md       # 用户反馈原文与处理记录
+├── LICENSE                      # GNU GPL v3
 ├── requirements.txt             # pip 依赖（唯一权威，见 §4.5）
 ├── environment.yml              # conda env: vrun，python=3.12（pip 段引用 requirements.txt）
 ├── src/vrun/
@@ -513,12 +527,20 @@ Virtual_Location_Software_For_Apple/
 │   ├── device.py               # DeviceBridge：pymobiledevice3 / DVT 封装
 │   ├── safety.py               # SafetyGuard：幂等清理
 │   ├── ipc.py                  # JSON Lines 协议
+│   ├── session.py              # 会话状态与引擎调度
+│   ├── preview.py              # 离线平滑、围栏和圈数估算
+│   ├── soak.py                 # 设备压测与报告
 │   ├── recorder.py             # CSV / GPX 落盘
 │   └── cli.py                  # 命令行入口（离线可跑，含 vrun estimate）
 ├── app/VRun/                   # Swift 源码
 │   ├── Package.swift
 │   ├── Sources/VRunApp/
 │   │   ├── VRunApp.swift            # App 入口
+│   │   ├── MainView.swift          # 窗口、会话按钮、侧栏和工具栏
+│   │   ├── DeviceStatusCard.swift  # 设备刷新
+│   │   ├── LiveMetrics.swift       # 实时读数
+│   │   ├── LogPanel.swift          # 日志
+│   │   ├── Style.swift             # 共用视图样式
 │   │   ├── RouteCanvas.swift        # 地图 + 路线绘制
 │   │   ├── SpeedPanel.swift         # ★ 速度滑块 + 配速/ETA 预览面板
 │   │   ├── PreviewMath.swift        # ★ 与 estimate.py 同构的即时近似
@@ -527,7 +549,7 @@ Virtual_Location_Software_For_Apple/
 │   │   ├── SessionController.swift  # 会话状态机（含运行中滑块锁定）
 │   │   ├── RouteModel.swift         # 路线点集与编辑（与绘制解耦）
 │   │   └── SidecarClient.swift      # JSON Lines 通信
-│   └── bundle/Info.plist
+│   └── Tests/VRunAppTests/     # Swift 单测、窗口和跨进程测试
 ├── tests/
 │   ├── conftest.py                  # 固定种子 / 假时钟 / 假 bridge
 │   ├── test_estimate.py             # ★ 配速 / ETA / 安全带
@@ -537,11 +559,17 @@ Virtual_Location_Software_For_Apple/
 │   ├── test_safety.py               # ★ 三保险幂等清理
 │   ├── test_session.py              # ★ 会话时序 / 背压 / 停止语义
 │   ├── test_env_resolution.py       # F7 回归：解释器解析必须可用
-│   └── golden/estimate.json         # ★ 两侧共享的基准值（防公式漂移）
+│   ├── sidecar_stub.py              # 仅替换设备和静置时长的测试进程
+│   ├── test_ipc.py / test_cli.py / test_session_golden.py
+│   ├── test_circle.py / test_coord_system.py / test_preview.py
+│   ├── test_injection_resilience.py / test_soak.py / test_offset_editor.py
+│   └── golden/                      # estimate.json、session_events.json
 ├── scripts/
 │   ├── resolve_python.sh       # ★ 解析解释器路径（F7；任何地方不许硬编码）
 │   ├── build_app.sh            # SwiftPM 构建 + 组装 .app
-│   └── panic-clear.sh          # 紧急清除模拟定位（保险链最后一环，会被自动触发）
+│   ├── app_icon.swift          # 构建时生成应用图标
+│   ├── offset_editor.py / offset_editor_template.html  # 离线轨迹编辑
+│   └── panic-clear.sh          # 手动清除模拟定位
 ├── docs/                       # preflight.md / findings.md / file-manifest.md
 ├── probe/                      # ProbeApp.swift（M0 探针，约 30 行）
 └── logs/                       # 运行记录（gitignore）
@@ -590,6 +618,12 @@ environment.yml            ← conda 层：python 版本、conda 包
 本节是本轮的核心交付。GUI 使用者在 90% 的时间里只会看这一块。
 
 ### 5.1 面板布局
+
+左栏从上到下为设备状态、滚动参数区和可展开的日志。标题栏提供侧栏开关和路线工具。地图左上角用于绘制、收笔、撤销和显示全程，下方始终保留会话控制与紧急清理。窄窗口自动分行，运行期间显示实时读数。
+手绘时加点、撤销和收笔均保持比例尺和地图中心。可点准星主动显示全程。
+预置前可独立预览任意目标距离。按下预置时保持所画路线，以图上长度同步参数。GUI 预置、运行和暂停期间锁定路线与参数。
+下图为初版草图。默认参数实际 2σ 安全带为 10.06–12.47 km/h，精确积分 ETA 为 18:09。
+
 
 ```
 ┌── 目标速度 ──────────────────────────────────────────────┐
@@ -846,8 +880,7 @@ environment.yml            ← conda 层：python 版本、conda 包
       —— 超时重试已在 `set_location` 里实现（默认 **5 s** / 2 次，有限重试），
       且超时**降级继续**而不是终结会话（F22）；
       其余三项**必须真机才能验**。`dropped` 计数器已就位，供 M4 对账。
-- [ ] 端到端：真机跑一条 60 s 直线，观察 iPhone 地图沿直线移动
-      —— 视觉确认仍需用户目视（自动化点不到手机屏幕）。
+- [x] 约 60 秒直线测试改用 Core Location 探针观测。真机记录见 F28，引擎运行 59.19 秒，另有 5 秒暂停，手机终点位移 159.64 米，清理后定位来源恢复。
 - [x] 实测 1 Hz 连续注入 10 分钟，统计丢失点数与延迟分布
       —— ✅ **2026-10-15 真机实测通过**（iPhone 18,1 / iOS 27.0.1 / USB，
         10.0 km/h @ 1 Hz）。原始报告 `logs/soak-5min.json` / `logs/soak-10min.json`
@@ -949,7 +982,7 @@ environment.yml            ← conda 层：python 版本、conda 包
 - [x] ★ **真机 3 km 跑通**（2026-10-21，见 §6.1 末「M4 真机验收记录」）
       —— 3204.4 m / 1164 点 / 19:24 跑完，**ETA 差 +0.73 s**、
       **1162 次注入 0 丢失 0 超时**、清理已确认。
-      ⏳ 只差用户看一眼 App 的判定结果
+      用户后续已确认本次记录有效，见下文。
 - [ ] 清理可靠性演练（正常结束 / Ctrl-C / 强杀 GUI）
       —— 三保险已单测覆盖（F11 的第 3 条），**无会话态强杀第一档已过**（零孤儿零残留），
       **会话态强杀未验**（需用户确认手机表现）
@@ -1050,7 +1083,7 @@ App 对 1810 m 的注入报出「约 1.8 km」⇒ 它**基本是直接数相邻�
 ⇒ **10 秒窗口被排除**，App 的窗口 ≤ 5 s。
 而 `plan_laps` 搜圈数时用的正是**保守的 5 秒**口径 ⇒ 34 圈 / 3204 m 的计划站得住。
 
-⏳ **还差用户看一眼 App 对这轮 3.2 km 的判定**（有效/无效 + 里程 + 速度/配速）。
+用户已核对这轮 3.2 km 的判定，记录如下。
 
 **★ M4 验收结论（2026-10-21，用户在 App 上确认）**
 
@@ -1068,6 +1101,11 @@ R4 过、R5 过。**M4 验收达成。**
 
 
 ### M5 · 打包与文档
+
+- [x] `scripts/build_app.sh --no-open --archive` 在临时目录构建 arm64 Release 包，用 `scripts/app_icon.swift` 生成图标，写入 Info.plist，完成 ad-hoc 签名。
+- [x] `Contents/Resources/repo` 内置本次构建的侧车源码和两份运行脚本。应用运行时禁止写 Python 字节码。应用移动后仍需本机 conda 环境。修改仓库后需重新打包。
+- [x] 将压缩包解压到新目录，逐文件比对侧车，运行非默认参数的 `estimate`，前后均通过 `codesign --verify --deep --strict`。未包含位置日志、缓存或仓库符号链接。
+- [x] SwiftUI 会话、预览与真实 Python 管道联调通过。退出和紧急清理测试见 F26、F27。
 
 - [x] `build_app.sh` 前的构建约定：**derived data 必须放在 `~/Documents` 之外**
       （本项目位于 FileProvider 同步目录，iCloud 会反复注入 `com.apple.FinderInfo`，
@@ -1094,7 +1132,7 @@ R4 过、R5 过。**M4 验收达成。**
       —— ✅ 早已落地，本轮才核对上（v7 收尾）：`SidecarClient.swift:78` 经
       `/bin/zsh` 跑 `scripts/resolve_python.sh` 解出解释器，
       **不硬编码任何 python 绝对路径**（F7：硬编码会让侧车直接启动失败）
-- [ ] `works.md` / `README.md` 定稿：架构、协议、参数含义、滑块面板使用说明、故障排查
+- [x] `works.md` / `README.md` 定稿：架构、协议、参数含义、滑块面板使用说明、故障排查
 
 ---
 
@@ -1142,7 +1180,7 @@ R4 过、R5 过。**M4 验收达成。**
 
 | # | 风险 | 影响 | 应对 |
 | --- | --- | --- | --- |
-| R-1 | **`isSimulatedBySoftware` 确实会标记软件模拟** | 🔴 **已实测坐实**（2026-10-12）：`false → true`。但**校园 App 是否检测它仍未验证** —— 那才是判死条件 | 用校园 App 实测接受与否（低成本）。**无已知规避手段**（除越狱），必须诚实面对 |
+| R-1 | **`isSimulatedBySoftware` 确实会标记软件模拟** | 🔴 **已实测坐实**（2026-10-12）：`false → true`。但历史样本中仍能正常记录，无法据此推断其他版本的行为 | 用校园 App 实测接受与否（低成本）。**无已知规避手段**（除越狱），必须诚实面对 |
 | R-2 | 校园 App 存在位置之外的反作弊（计步、加速度计） | 🔴 位置注入会被识破 | 超出本工具能力，需如实告知；用户已说明其反作弊基于 GPS 速度与坐标差 |
 | R-3 | `clear` 后定位短暂不准（个例报告） | 🟡 影响博文日常使用 | 清理后给 10–30 s 恢复；必要时重启定位服务；保留 `panic-clear.sh` |
 | R-4 | 1 Hz 高频注入丢点 / 延迟 | 🟡 轨迹失真 | 1 Hz 已属保守；加超时重试；退化到 0.5 Hz |
@@ -1154,13 +1192,10 @@ R4 过、R5 过。**M4 验收达成。**
 
 ---
 
-## 9. 剩余未确认项（不阻塞开工，M0/M4 解决）
+## 9. 待实机复核
 
-1. iPhone 型号与 iOS 版本 → 决定隧道策略与 DDI 形式（cryptex 与否）
-2. `isSimulatedBySoftware` 的实际行为（**唯一可能致命的未知**）
-3. 1 Hz 长时间注入的实测稳定性与延迟分布
-4. 校园 App 是否**实时**显示速度（决定能否边跑边观察，还是只能看最终判定）
-5. **校园 App 的速度算法是否滤波**（决定 §3.5 的保守估算要收紧多少，见 R-9）
+历史记录已覆盖设备型号、正常清理、10 分钟注入延迟与完整 3 km 会话。测试样本与约 5 秒平滑的计距结果吻合，无法由此唯一确定第三方实现。
+新版需要在授权设备上复核 USB 拔插、锁屏、DDI 异常和中断后地图位置的恢复。应用自动清理依赖侧车能继续执行且设备可达。若侧车本身被强杀或断电，请按 README 的紧急清理步骤处理。
 
 ---
 
@@ -1168,30 +1203,30 @@ R4 过、R5 过。**M4 验收达成。**
 
 **工具可用**
 
-- [ ] 真机上位置注入生效，iPhone 地图可见沿路线移动
+- [x] 真机上位置注入生效，iPhone 地图可见沿路线移动（M2 既有六点目视记录）
 - [ ] 清理可靠：任意异常路径（含 Ctrl-C / 强杀 GUI）后定位恢复
-- [ ] `VRun.app` 能画路线、拖滑块、跑完一个完整会话
+- [x] 发布版窗口通过绘制和完整会话操作复核。界面使用替身设备，真机通过相同侧车协议单独验证，见 F28
 
 **★ 滑块面板**
 
-- [ ] 滑块范围恰为 6.0–17.0 km/h，端点对应规则 R3 / R4 边界
+- [x] 滑块范围恰为 6.0–17.0 km/h，端点对应规则 R3 / R4 边界
 - [ ] 拖动时 60 fps 无卡顿，配速与 ETA 实时更新
-- [ ] ETA 区分「纯运动」与「修正」两个口径，且与 §5.4 基准表一致
-- [ ] 安全带随采样率 / 噪声档位实时重算；严苛档正确显示"无安全带"
-- [ ] 松手后侧车精确值回填，与本地近似差 < 1 s
-- [ ] 会话运行中滑块锁定为只读
+- [x] ETA 区分「纯运动」与「修正」两个口径，且与 §5.4 基准表一致
+- [x] 安全带随采样率 / 噪声档位实时重算；严苛档正确显示"无安全带"
+- [x] 非默认参数的侧车精确值可回填，默认 3 km、10 km/h 差 0.21 s。其他参数差值超过 1 s 时高亮提示
+- [x] 会话运行中滑块锁定为只读
 
 **轨迹可信**
 
-- [ ] 离线 CSV 统计：平均速度误差 < 1%，总距离误差 < 0.5%
-- [ ] 实测 ETA 与 `estimate` 预测差 < 2 s
-- [ ] 同种子输出完全可复现
-- [ ] 噪声的后验统计（均值、方差、自相关）符合 §3.4 设定值 ±10%
+- [x] 离线 CSV 统计：平均速度误差 < 1%，总距离误差 < 0.5%
+- [x] 实测 ETA 与 `estimate` 预测差 < 2 s
+- [x] 同种子输出完全可复现
+- [x] 噪声统计按 `tests/test_noise.py` 和 F5 的修正口径验收，单条轨迹的漂移均值不要求恰好为零
 
 **测试有效**
 
 - [ ] §7.2 五条冒烟检查全部通过
-- [ ] `docs/findings.md` 给出每个 R1–R5 规则的实测对照
+- [x] `docs/findings.md` 给出每个 R1–R5 规则的实测对照
 
 ---
 

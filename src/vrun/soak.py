@@ -37,9 +37,8 @@ from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
 from .device import DeviceBridge
-from .estimate import closed_form_eta
+from .estimate import closed_form_eta, profile_for_speed
 from .noise import GPSNoise
-from .profile import SpeedProfile
 from .route import Route
 from .session import RunSession, SessionError
 
@@ -172,6 +171,34 @@ def _dur(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h > 0 else f"{m}:{s:02d}"
 
 
+def assessment(r: SoakResult) -> tuple[str, list[str]]:
+    """报告和 CLI 退出码共用同一套判据。"""
+    reasons: list[str] = []
+    if r.dropped:
+        reasons.append(f"丢了 {r.dropped} 点")
+    if r.error:
+        reasons.append("有报错")
+    if not r.cleared:
+        reasons.append("**清理未确认** —— 手机可能还卡在注入位置上")
+
+    if r.preset_only:
+        rule = "预置成功、无报错、清理成功"
+    elif r.to_end:
+        if not r.route_completed:
+            reasons.append("没跑到路线终点")
+        if r.eta_error_s is None:
+            reasons.append("无从比对 ETA")
+        elif abs(r.eta_error_s) >= r.eta_tolerance_s:
+            reasons.append(f"ETA 差 {r.eta_error_s:+.2f} s 超出 {r.eta_tolerance_s:g} s")
+        rule = "跑到终点、ETA 误差在容差内、丢失点数 = 0、无报错、清理成功"
+    else:
+        if not r.reached_duration:
+            reasons.append("没跑满计划时长")
+        rule = "丢失点数 = 0、跑满计划时长、无报错、清理成功"
+
+    return rule, reasons
+
+
 def report_lines(r: SoakResult) -> list[str]:
     """把报告渲染成人能扫的行。
 
@@ -258,32 +285,8 @@ def report_lines(r: SoakResult) -> list[str]:
     #   写规则文案时漏了对应检查，报告就会「写着这条红线、实际不查」——
     #   而 `test到点模式清理未确认算红` 就是为这个存在的
     #   （第一版到点分支真的漏了 `cleared` 与 `error` 两条）。
-    reasons: list[str] = []
-    if r.dropped:
-        reasons.append(f"丢了 {r.dropped} 点")
-    if r.error:
-        reasons.append("有报错")
-    if not r.cleared:
-        reasons.append("**清理未确认** —— 手机可能还卡在注入位置上")
-
-    if r.preset_only:
-        ok = not reasons
-        rule = "预置成功、无报错、清理成功"
-    elif r.to_end:
-        if not r.route_completed:
-            reasons.append("没跑到路线终点")
-        if r.eta_error_s is None:
-            reasons.append("无从比对 ETA")
-        elif abs(r.eta_error_s) >= r.eta_tolerance_s:
-            reasons.append(f"ETA 差 {r.eta_error_s:+.2f} s 超出 {r.eta_tolerance_s:g} s")
-        ok = not reasons
-        rule = "跑到终点、ETA 误差在容差内、丢失点数 = 0、无报错、清理成功"
-    else:
-        if not r.reached_duration:
-            reasons.append("没跑满计划时长")
-        ok = not reasons
-        rule = "丢失点数 = 0、跑满计划时长、无报错、清理成功"
-
+    rule, reasons = assessment(r)
+    ok = not reasons
     out.append("")
     out.append(("✅ 通过" if ok else "❌ 未通过") + f" —— 红线：{rule}"
                + ("" if ok else f"（踩中：{'、'.join(reasons)}）"))
@@ -341,10 +344,10 @@ async def soak(
     if center is not None:
         rep.center_lat, rep.center_lon = float(center[0]), float(center[1])
 
-    # ⚠️ 刻意**不**自己造 SafetyGuard：:meth:`RunSession.start` 自己会装。
+    # 会话在预置前安装清理保险。
     #   两个保险同时在，其中一个的「已清理」标记会挡住另一个的真实清理 ——
     #   而「其实没清掉」恰恰是压测最不能瞒的事。
-    profile = SpeedProfile(v_bar=speed_kmh)
+    profile = profile_for_speed(speed_kmh)
     noise = GPSNoise(level=noise_level, seed=seed)
     # 预览 ETA 用 §3.6 的闭式解 —— 与面板上显示的是**同一个函数**，
     # 所以这里量到的差值就是「用户看到的预估准不准」。
@@ -420,18 +423,7 @@ async def soak(
             # 到点就停。⚠️ 靠计时器停、而不是等引擎跑到路线终点 ——
             #   否则「10 分钟」实际取决于路线长度，报告里的秒数就失去意义。
             #
-            # ★ 顺序：**先等到点、再等引擎退出**，反过来会出事。
-            #
-            #   `RunSession._wait_task()` 内部是 `wait_for(..., timeout=5.0)`，
-            #   也就是**最多等 5 秒就返回**，哪怕引擎还在正常跑。
-            #   若先 `_wait_task()`，5 秒后它就返回；接着就去清理 ——
-            #   而引擎线程仍在后台注入，于是「清完位置又被注回去」。
-            #
-            #   真机上那表现为：手机最终停在**压测途中**的某个点，
-            #   而不是回到真实 GPS —— 而且报告还写着「清理已确认」。
-            #
-            #   `stop()` 内部已经等过一次引擎线程，所以以它为主、
-            #   `_wait_task()` 只作兜底。
+            # 停止和清理只等待单点重试的时间预算，不能用来等整条路线跑完。
             if to_end:
                 # 跑到终点。用 wait_until_finished 而不是 _wait_task ——
                 # 后者 5 秒就返回，而引擎还在正常注入（findings F15）。

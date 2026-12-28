@@ -28,18 +28,11 @@ struct VRunApp: App {
         Window("VRun", id: "main") {
             MainView(sidecar: sidecar)
                 .frame(minWidth: 900, minHeight: 600)
-                .onAppear {
-                    // 兜底清理：把上次异常退出残留的模拟定位扫掉
-                    sidecar.send(.deviceCleanup())
-                }
+                .onDisappear { sidecar.stop() }
         }
         .defaultSize(width: 1240, height: 820)
-        // ⚠️ 隐藏标题栏（只隐藏标题**文字**，红绿灯与拖拽区仍在）。
-        //    原因：顶部要放「侧栏开合按钮」，而系统标题的占位宽度会随窗口宽度
-        //    变化，按钮无论摆在红绿灯后还是固定 x 都会和标题撞上。
-        //    隐藏之后整条顶部由我们独占，按钮位置才是确定的。
-        .windowStyle(.hiddenTitleBar)
-        .windowToolbarStyle(.unified)
+        // 标题、红绿灯和侧栏开关交由系统排列，避免不同窗口尺寸下的负偏移。
+        .windowToolbarStyle(.unifiedCompact)
         .commands {
             CommandGroup(replacing: .newItem) {}   // 单窗口应用，不给"新建"
         }
@@ -66,7 +59,7 @@ extension MainView {
             candidates.append(URL(fileURLWithPath: (env as NSString).expandingTildeInPath))
         }
 
-        // ① .app 打包后：VRun.app/Contents/Resources/repo 符号链接（build_app.sh 会建）
+        // ① .app 打包后：VRun.app/Contents/Resources/repo 侧车副本（build_app.sh 会建）
         if let res = Bundle.main.resourceURL?.appendingPathComponent("repo") {
             candidates.append(res)
         }

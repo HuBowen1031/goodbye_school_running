@@ -19,6 +19,7 @@ final class SessionController: ObservableObject {
 
     enum Phase: String {
         case idle       = "空闲"
+        case preparing  = "预置中"
         case prepared   = "已预置"
         case running    = "运行中"
         case paused     = "已暂停"
@@ -26,7 +27,7 @@ final class SessionController: ObservableObject {
         case cleaned    = "已清理"
         case failed     = "异常"
 
-        var isActive: Bool { self == .running || self == .prepared }
+        var isActive: Bool { [.preparing, .prepared, .running, .paused].contains(self) }
     }
 
     // MARK: - 面板参数（滑块）
@@ -63,7 +64,12 @@ final class SessionController: ObservableObject {
     // MARK: - 预览
 
     /// 松手后由侧车回填的精确值；为 nil 表示还没问过侧车。
-    @Published private(set) var exact: EstimateResult?
+    @Published private var lastEstimate: EstimateResult?
+    var exact: EstimateResult? {
+        guard let r = lastEstimate, r.speedKmh == speedKmh, r.distanceM == targetDistanceM,
+              r.noise == noise, r.sampleRate == sampleRate else { return nil }
+        return r
+    }
     /// 本地近似与侧车精确值的差（秒）。> 1 s 要高亮（§5.6）。
     @Published private(set) var driftSeconds: Double = 0
 
@@ -94,7 +100,12 @@ final class SessionController: ObservableObject {
     @Published private(set) var live = LiveMetrics()
 
     /// 运行中锁滑块（§5.7）。只读，不阻止越界设定，只负责如实预警。
-    var isSpeedLocked: Bool { phase.isActive }
+    @Published private(set) var pending: String?
+    var isCleaning: Bool { pending == Command.Name.deviceCleanup }
+    var isSpeedLocked: Bool { phase.isActive || pending != nil }
+    var canPrepare: Bool { deviceConnected && !isRefreshingDevice && !isSpeedLocked && route.isRoutable }
+    var distanceValid: Bool { targetDistanceM.isFinite && targetDistanceM > 0 }
+    var canStop: Bool { phase.isActive && !isCleaning && pending != Command.Name.runStop }
 
     let route: RouteModel
     let sidecar: SidecarClient
@@ -110,10 +121,15 @@ final class SessionController: ObservableObject {
         // 自己当自己的 delegate：少一层转发，状态也不会分裂成两份
         sidecar.delegate = self
 
-        // 打开界面就探一次。
-        // 设备是热插拔的，用户插上手机后界面不会自己变 ——
-        // 所以探一次只是把「首次状态」填上，之后仍靠用户点刷新按钮。
-        refreshDeviceStatus()
+    }
+
+    func bootstrap() {
+        guard !sidecar.state.isRunning else { return }
+        sidecar.start()
+        guard sidecar.state.isRunning else { return }
+        refreshEstimate()
+        // 侧车就绪之后只发一次。清理回执本身包含设备快照。
+        queryDevice(.deviceCleanup())
     }
 
     private func log(_ level: LogLevel, _ text: String) {
@@ -171,37 +187,99 @@ final class SessionController: ObservableObject {
     // MARK: - 侧车交互
 
     func refreshEstimate() {
+        guard distanceValid, sidecar.state.isRunning else { return }
         sidecar.send(.estimate(speed: speedKmh, distance: targetDistanceM,
                                noise: noise, sampleRate: sampleRate))
     }
 
     func apply(_ result: EstimateResult) {
-        exact = result
+        guard result.speedKmh == speedKmh, result.distanceM == targetDistanceM,
+              result.noise == noise, result.sampleRate == sampleRate else { return }
+        lastEstimate = result
         // ★ 差值 > 1 s 是**自检信号**，不是错误（§5.6）
         driftSeconds = abs(result.etaS - PreviewMath.closedFormEta(distanceM: targetDistanceM, kmh: speedKmh))
     }
 
     func apply(_ ev: SidecarEvent) {
-        // ★ 实时指标先接。`ingest` 自己判别 `progress` 是摘要还是实时，
-        //   也会顺带返回「这条事件有没有更新读数」——
-        //   所以下面那个 `device` 分支不受影响，两条线互不干扰。
-        if live.ingest(ev) { return }
+        if ev.event == "error" {
+            if ev.code == "injection_degraded" || ev.command == Command.Name.estimate { return }
+            if isCleaning && ev.command != Command.Name.deviceCleanup { return }
+            fail(ev.message ?? "会话异常，请清理位置")
+            return
+        }
 
-        if ev.event == "device" {
-            // 每次收到 device 事件都收尾查询状态 ——
-            // 否则刷新按钮会一直转圈到超时，用户会以为按钮坏了。
+        if ev.event == "device", let connected = ev.connected {
             hasQueriedDevice = true
             finishDeviceQuery()
-
-            deviceConnected = ev.connected ?? false
+            deviceConnected = connected
             deviceName = ev.deviceName
             deviceError = ev.error
+            route.deviceConnected = connected
+            route.deviceLocation = connected ? ev.location : nil
+            log(connected ? .success : .info, connected ? "设备已连接" : "未连接，可离线预览")
+            if let error = ev.error { log(.warn, error) }
 
-            // ★ 把设备位置同步给 RouteModel，绿圈才有东西可画。
-            //   `lat`/`lon` 必须**成对**才采信（见 SidecarEvent.location）。
-            route.deviceConnected = deviceConnected
-            route.deviceLocation = deviceConnected ? ev.location : nil
+            // 会话内部还会发只有 phase 的通知。仅以带设备快照的清理回执为准。
+            if let cleared = ev.cleared, isCleaning || connected {
+                if cleared {
+                    pending = nil
+                    live.reset()
+                    transition(.cleaned, "已清除模拟定位")
+                } else {
+                    fail("清理未确认，请重试或运行 panic-clear.sh")
+                }
+            }
+            return
         }
+        guard !isCleaning else { return }
+        if ev.event == "progress", ev.routePoints != nil, pending == Command.Name.routeSet {
+            // 只在路线校验通过后才预置，防止无效路线触发上一次的坐标。
+            send(.prepare(speed: speedKmh, noise: noise, sampleRate: sampleRate),
+                 note: "正在预置起点…")
+            return
+        }
+        if ev.event == "progress", let state = ev.phase {
+            switch (pending, state) {
+            case (Command.Name.runPrepare, "prepared"): transition(.prepared, "已静置，可以开始")
+            case (Command.Name.runStart, "running"),
+                 (Command.Name.runResume, "running"): transition(.running, "沿路线推进")
+            case (Command.Name.runPause, "paused"): transition(.paused, "位置已暂停")
+            case (Command.Name.runStop, "stopped"): stopped()
+            default: return
+            }
+            pending = nil
+            return
+        }
+        if ev.event == "device" {
+            if ev.phase == "stopped", phase != .stopped, pending != Command.Name.runStop {
+                pending = nil
+                stopped()
+            } else if ev.phase == "prepared", pending == Command.Name.runPrepare {
+                progressText = "起点静置中，约 15 秒"
+            }
+            return
+        }
+        // 结束时侧车还会推一次进度，不能因此重新点亮「运行中」。
+        if pending != Command.Name.runStop && phase != .stopped && phase != .failed && phase != .cleaned {
+            live.ingest(ev)
+        }
+    }
+
+    private func transition(_ newPhase: Phase, _ text: String) {
+        phase = newPhase
+        progressText = text
+        log(newPhase == .failed ? .error : .info, text)
+    }
+
+    private func stopped() {
+        live.freeze()
+        transition(.stopped, "保留最后位置，请清理")
+    }
+
+    private func fail(_ message: String) {
+        pending = nil
+        live.freeze()
+        transition(.failed, message)
     }
 
     // MARK: - 设备状态刷新
@@ -218,16 +296,23 @@ final class SessionController: ObservableObject {
     ///     侧车那边共用同一个 bridge，重复 connect 会被去重，
     ///     但按钮连点仍然会刷出一串无意义的请求与日志。
     func refreshDeviceStatus() {
-        guard !isRefreshingDevice else { return }
+        guard !isRefreshingDevice, !isSpeedLocked else { return }
+        if !sidecar.state.isRunning {
+            bootstrap()
+            return
+        }
+        queryDevice(.deviceStatus())
+    }
+
+    private func queryDevice(_ command: Command) {
+        guard sidecar.send(command) else { return }
         isRefreshingDevice = true
-        sidecar.send(.deviceStatus())
-        // 侧车不回就永远转圈 ⇒ 必须有兜底。10 s 足够覆盖
-        // 「建隧道 + 开 DTX 通道」的真实耗时（M0 实测在 3 s 以内）。
+        // 侧车建连最多 20 秒。为 Python 启动、定位清除与回执传输再留 10 秒。
         refreshTimeoutTask?.cancel()
         refreshTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            try? await Task.sleep(for: .seconds(30))
             guard !Task.isCancelled else { return }
-            self?.finishDeviceQuery(note: "设备状态查询超时（10 s）——试试拔插一次 USB，或看侧车日志")
+            self?.finishDeviceQuery(note: "设备连接超时，请解锁手机并重新插线后刷新")
         }
     }
 
@@ -237,111 +322,87 @@ final class SessionController: ObservableObject {
         refreshTimeoutTask?.cancel()
         refreshTimeoutTask = nil
         isRefreshingDevice = false
-        if let note { deviceError = note }
+        if let note {
+            hasQueriedDevice = true
+            deviceConnected = false
+            route.deviceConnected = false
+            route.deviceLocation = nil
+            deviceError = note
+        }
     }
 
     // MARK: - 会话控制
 
+    private func send(_ command: Command, note: String) {
+        pending = command.command
+        progressText = note
+        if !sidecar.send(command) {
+            fail("侧车不可用，请刷新设备并确认定位已清理")
+        }
+    }
+
     func prepare() {
-        // ⚠️ 必须清：否则上一次会话残留的距离会一直挂在 HUD 上，
-        //   新会话刚开始的十几秒里用户会以为「怎么一上来就走了 2 km」。
-        //
-        //   刻意放在 guard **之前** —— 用户按下「预置」就意味着「我要重开一次」，
-        //   此时哪怕因为点数不足而被拒，界面也不该还显示上一次的距离。
-        //   （stop 冻结是为了核对终点；prepare 是开始新一轮，语义相反。）
+        guard !isSpeedLocked else { return }
         live.reset()
-        guard route.isRoutable else { progressText = "路线点数不足"; return }
-        progressText = "预置起点…"
-        phase = .prepared
-        sidecar.send(.routeSet(route.points.map(\.pair)))
-        sidecar.send(.command(Command.Name.runPrepare))
+        guard canPrepare else { progressText = "请连接设备并绘制路线"; return }
+        // 保留用户所画路线，以实际弧长更新面板。缩放、裁剪由用户显式选择。
+        // 缩放的浮点尾差不能让恰好 3 km 的 R1 判定翻转。
+        if abs(targetDistanceM - route.totalLengthM) > 0.001 || !distanceValid {
+            targetDistanceM = route.totalLengthM
+        }
+        phase = .preparing
+        send(.routeSet(route.points.map(\.pair)), note: "正在校验路线…")
     }
 
     func start() {
-        guard !isSpeedLocked else { return }
-        refreshEstimate()
-        progressText = "开始推进…"
-        phase = .running
-        sidecar.send(.command(Command.Name.runStart))
+        guard phase == .prepared, pending == nil else { return }
+        send(Command(command: Command.Name.runStart), note: "正在开始…")
     }
 
     func pause() {
-        phase = .paused
-        sidecar.send(.command(Command.Name.runPause))
+        guard phase == .running, pending == nil else { return }
+        send(Command(command: Command.Name.runPause), note: "正在暂停…")
     }
 
     func resume() {
-        guard phase == .paused else { return }
-        phase = .running
-        sidecar.send(.command(Command.Name.runResume))
+        guard phase == .paused, pending == nil else { return }
+        send(Command(command: Command.Name.runResume), note: "正在继续…")
     }
 
     func stop() {
-        phase = .stopped
-        // 冻结而不清零 —— 用户要靠它核对「到底停在哪儿、走了多远」。
-        live.freeze()
-        progressText = "已停止（保持在终点）"
-        sidecar.send(.command(Command.Name.runStop))
+        guard canStop else {
+            if !phase.isActive { live.freeze() }
+            return
+        }
+        if pending == Command.Name.routeSet {
+            pending = nil
+            transition(.idle, "已取消预置")
+            return
+        }
+        send(Command(command: Command.Name.runStop), note: "正在停止…")
     }
 
-    /// 显式清理。这是**唯一**该发出清理的地方 —— 杜绝多处调用导致分叉。
     func cleanup() {
-        sidecar.send(.deviceCleanup())
-        live.reset()
-        phase = .cleaned
-        progressText = "已清除模拟定位"
+        guard !isCleaning else { return }
+        if !sidecar.state.isRunning { sidecar.start() }
+        send(.deviceCleanup(), note: "等待清理确认…")
     }
 }
-
-extension Command {
-    /// 零载荷命令（`run.pause` / `run.stop` …）。
-    static func command(_ name: String) -> Command {
-        Command(command: name, payload: nil, text: nil, points: nil)
-    }
-}
-
-// ══════════════════════════════════════════════════════════════════
-//  侧车回调
-//
-//  SessionController 自己当 SidecarClient 的 delegate ——
-//  「侧车 → 状态 → 界面」只有这一条路径。绕过它直接改 @Published
-//  的地方越多，状态分裂的风险越大。
-// ══════════════════════════════════════════════════════════════════
 
 extension SessionController: SidecarClientDelegate {
+    func sidecar(_ c: SidecarClient, didReceive event: SidecarEvent) { apply(event) }
+    func sidecar(_ c: SidecarClient, didReceive result: EstimateResult) { apply(result) }
+    func sidecar(_ c: SidecarClient, didLog entry: LogEntry) { logSink?(entry) }
 
-    nonisolated func sidecar(_ c: SidecarClient, didReceive event: SidecarEvent) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.apply(event)
-            if event.event == "device" {
-                self.log(event.connected == true ? .success : .info,
-                         event.connected == true ? "设备已连接" : "设备未连接（面板预览仍可用）")
-            }
-        }
-    }
-
-    nonisolated func sidecar(_ c: SidecarClient, didReceive result: EstimateResult) {
-        Task { @MainActor [weak self] in
-            self?.apply(result)
-        }
-    }
-
-    nonisolated func sidecar(_ c: SidecarClient, didLog entry: LogEntry) {
-        Task { @MainActor [weak self] in
-            self?.logSink?(entry)
-        }
-    }
-
-    nonisolated func sidecar(_ c: SidecarClient, didChangeState state: SidecarClient.State) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            switch state {
-            case .running:      self.log(.success, "侧车已连接 —— 面板可离线使用")
-            case .stopped:      self.log(.info, "侧车已关闭")
-            case .starting:     self.log(.info, "正在启动侧车…")
-            case .failed(let m): self.log(.error, "侧车不可用：\(m)")
-            }
+    func sidecar(_ c: SidecarClient, didChangeState state: SidecarClient.State) {
+        switch state {
+        case .running: log(.success, "侧车已连接，可离线预览")
+        case .starting: log(.info, "正在启动侧车…")
+        case .stopped: log(.info, "侧车已关闭")
+        case .failed(let message):
+            finishDeviceQuery(note: message)
+            fail("侧车断开，请刷新并确认定位已清理")
+            log(.error, message)
         }
     }
 }

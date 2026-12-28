@@ -489,7 +489,7 @@ async def test_guard_is_armed_before_the_thread_starts():
 
     assert sess._guard.armed is False
     await sess.prepare()
-    assert sess._guard.armed is False        # 预置阶段还不跑，别急着装
+    assert sess._guard.armed is True         # 预置本身已经注入了一个点
 
     await sess.start()
     assert sess._guard.armed is True

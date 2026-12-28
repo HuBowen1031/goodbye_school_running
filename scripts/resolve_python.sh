@@ -29,7 +29,7 @@
 #   成功 → stdout 恰好一行绝对路径，退出码 0
 #   失败 → stderr 说明原因与补救办法，退出码 1
 #
-#   ⚠️ 这是 Swift 侧车、build_app.sh、preflight.sh 共用的**唯一**入口。
+#   ⚠️ 这是 Swift 侧车与 panic-clear.sh 共用的**唯一**入口。
 #      任何地方都不许再出现解释器的硬编码路径。
 # ══════════════════════════════════════════════════════════════════
 set -euo pipefail
@@ -135,6 +135,6 @@ die "找不到环境 '${ENV_NAME}' 的 Python 解释器。
     conda env list                    # 环境是否存在、prefix 在哪
     conda env list --json             # 看 vrun 的完整路径
   重建环境：
-    scripts/bootstrap_env.sh
+    conda env create -f environment.yml
   临时指定（不写进仓库）：
     VRUN_PYTHON=/path/to/python scripts/resolve_python.sh"

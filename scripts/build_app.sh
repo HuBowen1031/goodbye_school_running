@@ -21,14 +21,9 @@
 #    $OUT/VRun.app
 #      Contents/Info.plist
 #      Contents/MacOS/VRunApp          ← SwiftPM 的可执行文件
-#      Contents/Resources/repo -> 仓库根（符号链接）
-#
-#  ⚠️ **图标还是 macOS 的通用占位图**（Dock 里那个灰色方块）。
-#     原因：Info.plist 没有 `CFBundleIconFile`，仓库里也没有 .icns。
-#     想要真图标：把 `AppIcon.icns` 放到 `app/VRun/bundle/`，
-#     然后在本脚本生成 Info.plist 的地方加上
-#     `<key>CFBundleIconFile</key><string>AppIcon.icns</string>`，
-#     并把 .icns 拷进 `Contents/Resources/`。属于 M5 的收尾项，不影响功能。
+#      Contents/Resources/AppIcon.icns
+#      Contents/Resources/repo/         侧车源码和脚本副本，仍使用本机 conda
+#    --archive 同时在输出目录生成 VRun.zip
 # ══════════════════════════════════════════════════════════════
 
 set -euo pipefail
@@ -38,6 +33,7 @@ cd "$REPO_ROOT"
 
 # ── 可调参数 ─────────────────────────────────────────────────
 OPEN_APP=1
+ARCHIVE=0
 CONFIG="release"
 # ⚠️ 默认输出到 /tmp：本项目位于 FileProvider 同步目录（~/Documents），
 #    iCloud 会往产物里注入 com.apple.FinderInfo，导致 codesign 报
@@ -45,15 +41,16 @@ CONFIG="release"
 #    治标 xattr -cr 会被再次写回，正解是**别在同步目录里组装**。
 OUT="/tmp/vrun-dist"
 BUNDLE_ID="com.vrun.app"
-VERSION="0.3.0"
-BUILD_N="3"
+VERSION="1.0.2"
+BUILD_N="7"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --no-open) OPEN_APP=0; shift ;;
+        --archive) ARCHIVE=1; shift ;;
         --debug)   CONFIG="debug"; shift ;;
         --out)     OUT="$2"; shift 2 ;;
-        -h|--help) sed -n '2,32p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "未知参数：$1（用 --help 看用法）" >&2; exit 2 ;;
     esac
 done
@@ -70,7 +67,17 @@ if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
 fi
 
 SCRATCH="/tmp/vrun-swift"          # 同理：构建目录也要离开 ~/Documents
-APP="$OUT/VRun.app"
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+DEST="$OUT/VRun.app"
+if [[ -e "$DEST" || -L "$DEST" ]]; then
+    old_id="$(plutil -extract CFBundleIdentifier raw "$DEST/Contents/Info.plist" 2>/dev/null || true)"
+    [[ ! -L "$DEST" && "$old_id" == "$BUNDLE_ID" ]] || {
+        echo "✗ 输出位置已有其它文件，请换用 --out 指定目录" >&2; exit 1; }
+fi
+STAGE="$(mktemp -d "$OUT/.vrun-build.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+APP="$STAGE/VRun.app"
 
 # ── 1. 构建 ─────────────────────────────────────────────────
 echo "▸ 构建（${CONFIG}）…"
@@ -82,15 +89,16 @@ BIN="$(swift build -c "$CONFIG" --scratch-path "$SCRATCH" \
 [[ -x "$BIN" ]] || { echo "✗ 找不到可执行文件：$BIN" >&2; exit 1; }
 
 # ── 2. 组装 ─────────────────────────────────────────────────
-echo "▸ 组装 $APP …"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-
-cp "$BIN" "$APP/Contents/MacOS/VRunApp"
-
-# 仓库符号链接：MainView.locateRepoRoot() 的第 ① 条候选路径。
-# 有了它，打包后的 app 不需要 VRUN_REPO_ROOT 环境变量。
-ln -s "$REPO_ROOT" "$APP/Contents/Resources/repo"
+echo "▸ 组装 $DEST …"
+RES="$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$RES/repo/src/vrun" "$RES/repo/scripts" "$STAGE/AppIcon.iconset"
+cp -X "$BIN" "$APP/Contents/MacOS/VRunApp"
+# 只复制运行必需的文件，避免打包个人坐标、缓存和仓库绝对路径。
+cp -X src/vrun/*.py "$RES/repo/src/vrun/"
+cp -X scripts/resolve_python.sh scripts/panic-clear.sh "$RES/repo/scripts/"
+cp -X LICENSE "$RES/"
+swift scripts/app_icon.swift "$STAGE/AppIcon.iconset"
+iconutil -c icns "$STAGE/AppIcon.iconset" -o "$RES/AppIcon.icns"
 
 # ── 3. Info.plist ───────────────────────────────────────────
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -102,6 +110,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key>                 <string>VRun</string>
     <key>CFBundleDisplayName</key>          <string>VRun</string>
     <key>CFBundleExecutable</key>           <string>VRunApp</string>
+    <key>CFBundleIconFile</key>             <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>           <string>${BUNDLE_ID}</string>
     <key>CFBundlePackageType</key>          <string>APPL</string>
     <key>CFBundleShortVersionString</key>   <string>${VERSION}</string>
@@ -117,7 +126,22 @@ PLIST
 # ── 4. 签名 ─────────────────────────────────────────────────
 # 免 sudo 的 ad-hoc 签名即可（works.md §6 M0：不需要开发者证书）
 echo "▸ ad-hoc 签名…"
+plutil -lint "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP" 2>&1 | sed 's/^/  /'
+
+codesign --verify --strict "$APP"
+# 完成校验后再替换同一应用的旧构建。
+if [[ -d "$DEST" ]]; then mv "$DEST" "$STAGE/previous.app"; fi
+if ! mv "$APP" "$DEST"; then
+    if [[ -d "$STAGE/previous.app" ]]; then mv "$STAGE/previous.app" "$DEST"; fi
+    exit 1
+fi
+APP="$DEST"
+if [[ $ARCHIVE -eq 1 ]]; then
+    ditto -c -k --keepParent "$APP" "$STAGE/VRun.zip"
+    mv "$STAGE/VRun.zip" "$OUT/VRun.zip"
+    echo "✓ 压缩包：$OUT/VRun.zip"
+fi
 
 # ── 5. 打开 ─────────────────────────────────────────────────
 echo "✓ 完成：$APP"

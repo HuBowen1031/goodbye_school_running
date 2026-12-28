@@ -9,12 +9,8 @@
     **GUI 退出 → 管道断开 → 侧车读到 EOF → 自动清理**。
     少一个 socket 文件、少一层权限问题。
 
-本轮（M1）做到哪一步
-    ✅ 协议编解码、命令/事件名常量、``estimate`` 分支（**纯计算，离线可跑**）
-    ⛔ ``run.*`` / ``device.*`` 需要设备层（M2），已注册但返回结构化「未实现」错误
-
-    这不是半成品 —— ``estimate`` 恰好是 works.md §5 面板的唯一数据源，
-    也就是说**滑块面板的全部数学现在就能端到端验证**，不依赖 iPhone。
+命令参数均为顶层字段。预置异步静置，期间仍接受停止和紧急清理。
+会话引擎在单独线程运行，读管道也不能阻塞处理注入和进度的事件循环。
 
 三条容易踩的坑（都来自 file-manifest §4.3.1）
     ① **每行必须 flush。** 缓冲会让 ``tick`` 在管道里攒够 4 KB 才吐出来，
@@ -26,11 +22,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
+import os
+import stat
 import sys
 from typing import Any, Awaitable, Callable, Optional, TextIO
 
-from .estimate import estimate as _estimate
+from .estimate import estimate as _estimate, profile_for_speed
 from .profile import SpeedProfile
 
 # ══════════════════════════════════════════════════════════════
@@ -47,6 +47,9 @@ CMD_RUN_STOP = "run.stop"
 CMD_DEVICE_CLEANUP = "device.cleanup"
 CMD_DEVICE_STATUS = "device.status"
 CMD_ESTIMATE = "estimate"
+
+# 实测 macOS 回落到用户态隧道需要 10.39 秒。首次清理和刷新共用建连预算。
+DEVICE_CONNECT_TIMEOUT_S = 20
 
 COMMANDS: tuple[str, ...] = (
     CMD_ROUTE_SET, CMD_RUN_PREPARE, CMD_RUN_START,
@@ -155,20 +158,18 @@ async def _handle_estimate(payload: dict) -> Optional[dict]:
     而 §5.7 要求「没连 iPhone 时面板完全可用」。
     两者的技术前提就是这条分支**不 import 设备层**。
     """
-    speed = float(payload.get("speed", 10.0))
-    distance = float(payload.get("distance", 3000.0))
-    noise = str(payload.get("noise", "realistic"))
-    rate = float(payload.get("sample_rate", 1.0))
-    seed = int(payload.get("seed", 0))
-
-    # profile 允许 GUI 传自定义剖面参数；缺省就用 ① 层的默认档。
-    raw_profile = payload.get("profile")
     try:
+        speed = float(payload.get("speed", 10.0))
+        distance = float(payload.get("distance", 3000.0))
+        noise = str(payload.get("noise", "realistic"))
+        rate = float(payload.get("sample_rate", 1.0))
+        seed = int(payload.get("seed", 0))
+        raw_profile = payload.get("profile")
         profile = SpeedProfile(**raw_profile) if isinstance(raw_profile, dict) else None
         result = _estimate(speed_kmh=speed, distance_m=distance,
                            noise_level=noise, sample_rate=rate,
                            profile=profile, seed=seed)
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, OverflowError) as exc:
         # ⚠️ 必须在**这里**转成协议错误。若放任 ValueError 逃逸，
         # serve() 的兜底会把它标成 "internal / 这是侧车的 bug，请反馈" ——
         # 但传错参数是**调用方**的问题，标错方向会让人白忙一场。
@@ -221,7 +222,7 @@ async def _handle_device_status(payload: dict) -> Optional[dict]:  # noqa: ARG00
 
     bridge = _shared_bridge()
     try:
-        await bridge.connect()
+        await asyncio.wait_for(bridge.refresh(), timeout=DEVICE_CONNECT_TIMEOUT_S)
     except Exception as exc:
         # ★ 探测失败**不算协议错误**：GUI 需要看到「没连 + 为什么」，
         #   而不是收到一个 exception 事件。状态查询失败是常态，不是故障。
@@ -230,36 +231,26 @@ async def _handle_device_status(payload: dict) -> Optional[dict]:  # noqa: ARG00
                      device_name=bridge.status().device_name,
                      injected=bridge.status().injected,
                      dropped=bridge.status().dropped,
-                     error=str(exc))
+                     error=str(exc) or "设备状态查询超时")
     return event(EV_DEVICE, **bridge.status().as_event())
 
 
 async def _handle_device_cleanup(payload: dict) -> Optional[dict]:  # noqa: ARG001
-    """``device.cleanup`` —— M2 已实装：立即清除虚拟定位。
-
-    走 :class:`vrun.safety.SafetyGuard` 而不是直接 ``bridge.clear()``：
-    幂等标记位是唯一的真相源，否则 GUI 每次启动都发一次 cleanup
-    就会对着设备反复清。
-    """
-    try:
-        from .device import DeviceBridge
-        from .safety import SafetyGuard
-    except ImportError as exc:
-        raise ProtocolError(ERR_NOT_IMPLEMENTED,
-                            f"设备层不可用：{exc}",
-                            "确认已安装 pymobiledevice3。") from exc
-
+    """有会话时先停引擎，再清位置。启动清理和失败重试也需要真实回执。"""
     bridge = _shared_bridge()
-    try:
-        await bridge.connect()
-    except Exception as exc:
-        # 连不上 = 没有通道 = 没有位置可清，如实回报即可
-        return event(EV_DEVICE, connected=False, tunnel_up=False,
-                     phase=bridge.status().phase, cleared=False,
-                     error=f"连不上设备，未执行清除：{exc}")
-
-    guard = SafetyGuard(bridge)
-    cleared = await guard.acleanup()
+    if _SESSION is not None and _SESSION.needs_cleanup:
+        result = await _SESSION.cleanup(close=False)
+        cleared = result["cleared"]
+    else:
+        try:
+            await asyncio.wait_for(bridge.connect(), timeout=DEVICE_CONNECT_TIMEOUT_S)
+        except Exception as exc:
+            return event(EV_DEVICE, connected=False, tunnel_up=False,
+                         phase=bridge.status().phase, cleared=False,
+                         error=f"连不上设备，未执行清除：{exc or '连接超时'}")
+        cleared = await bridge.clear()
+        if not cleared:
+            await bridge.aclose()
     return event(EV_DEVICE, cleared=cleared, **bridge.status().as_event())
 
 
@@ -340,6 +331,7 @@ async def _handle_route_set(payload: dict) -> Optional[dict]:
 async def _handle_run_prepare(payload: dict) -> Optional[dict]:
     sess = _shared_session(_make_emitter())
     try:
+        sess.configure(**_run_config(payload))
         return event(EV_PROGRESS, **(await sess.prepare()))
     except Exception as exc:
         raise ProtocolError(ERR_BAD_ARGS, str(exc),
@@ -349,11 +341,8 @@ async def _handle_run_prepare(payload: dict) -> Optional[dict]:
 async def _handle_run_start(payload: dict) -> Optional[dict]:
     sess = _shared_session(_make_emitter())
     try:
-        _apply_config(sess, payload)
-    except Exception as exc:
-        raise ProtocolError(ERR_BAD_ARGS, str(exc)) from exc
-    try:
-        return event(EV_PROGRESS, **(await sess.start()))
+        params = _run_config(payload, sess) if len(payload) > 1 else {}
+        return event(EV_PROGRESS, **(await sess.start(**params)))
     except Exception as exc:
         raise ProtocolError(ERR_BAD_ARGS, str(exc),
                             "必须先 run.prepare 再 run.start。") from exc
@@ -389,47 +378,20 @@ def _make_emitter():
     return emit
 
 
-def _apply_config(sess, payload: dict) -> None:
-    """把 ``run.start`` 的载荷套到会话上。"""
+def _run_config(payload: dict, session=None) -> dict:
+    """预置时给出完整默认值，兼容开始时才提交参数的旧客户端。"""
     from .noise import GPSNoise
-    from .profile import SpeedProfile
 
-    kwargs: dict = {}
-    if "profile" in payload and isinstance(payload["profile"], dict):
-        raw = payload["profile"]
-        allowed = {"t_w", "r0", "delta", "f", "sigma_v", "tau_v", "clamp_enabled"}
-        filtered = {k: v for k, v in raw.items() if k in allowed}
-        kwargs["profile"] = SpeedProfile(**filtered) if filtered else SpeedProfile()
-
-    if "noise" in payload:
-        level = payload["noise"]
-        rate = float(payload.get("sample_rate", 1.0) or 1.0)
-        try:
-            kwargs["noise"] = GPSNoise(level=level, sample_rate=rate,
-                                       seed=int(payload.get("seed", 0) or 0))
-        except Exception as exc:
-            raise ProtocolError(ERR_BAD_ARGS, f"noise 参数非法：{exc}") from exc
-    if "sample_rate" in payload:
-        kwargs["sample_rate"] = float(payload["sample_rate"])
-    sess.configure(**kwargs)
-
-
-def _make_unavailable(name: str, milestone: str = "M2") -> Handler:
-    """为需要设备层的命令生成一个「结构化未实现」处理器。
-
-    刻意**不静默成功**。GUI 若发了 ``run.start`` 却收到空响应，
-    界面会停在「准备中」而没人知道出了什么事（works.md §4.2 的设计要点）。
-    """
-
-    async def handler(payload: dict) -> Optional[dict]:  # noqa: ARG001
-        raise ProtocolError(
-            ERR_NOT_IMPLEMENTED,
-            f"命令 `{name}` 属于{ milestone}（设备层），尚未实现。",
-            "当前可用的命令：estimate（面板预览）、device.status（状态查询）。",
-        )
-
-    handler.__name__ = f"handle_{name.replace('.', '_')}"
-    return handler
+    base = session.profile if session else SpeedProfile()
+    if "profile" in payload:
+        base = SpeedProfile(**payload["profile"])
+    speed = float(payload.get("speed", base.v_bar))
+    rate = float(payload.get("sample_rate", session.sample_rate if session else 1))
+    noise = session.noise if session else None
+    level = payload.get("noise", noise.level if noise else "realistic")
+    seed = int(payload.get("seed", noise.seed if noise else 0))
+    return dict(profile=profile_for_speed(speed, base), sample_rate=rate,
+                noise=GPSNoise(level=level, sample_rate=rate, seed=seed))
 
 
 HANDLERS: dict[str, Handler] = {
@@ -452,7 +414,7 @@ async def dispatch(message: dict) -> Optional[dict]:
     抛 :class:`ProtocolError` 表示**出错** —— 由 :func:`serve` 转成 ``error`` 事件。
     """
     name = message.get("command")
-    if name is None:
+    if not isinstance(name, str):
         raise ProtocolError(
             ERR_BAD_COMMAND,
             "消息里没有 `command` 字段。",
@@ -472,45 +434,103 @@ async def dispatch(message: dict) -> Optional[dict]:
 #  服务循环
 # ══════════════════════════════════════════════════════════════
 
+async def _messages(stream: TextIO):
+    """管道由事件循环监听。不能让阻塞的 readline 占住主线程或卡住退出。"""
+    transport = None
+    reader = None
+    if stream is sys.stdin and not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        reader = asyncio.StreamReader(limit=8 * 1024 * 1024)
+        transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader), stream.buffer)
+    try:
+        while True:
+            try:
+                if reader is not None:
+                    raw = await reader.readline()
+                    if not raw:
+                        return
+                    if not raw.strip():
+                        continue
+                    message = read_message(io.StringIO(raw.decode("utf-8")))
+                else:
+                    message = await asyncio.to_thread(read_message, stream)
+            except UnicodeDecodeError:
+                yield ProtocolError(ERR_BAD_JSON, "协议只接受 UTF-8 编码的 JSON")
+                continue
+            except ProtocolError as exc:
+                yield exc
+                continue
+            if message is None:
+                return
+            yield message
+    finally:
+        if transport is not None:
+            transport.close()
+
+
 async def serve(
     stdin: Optional[TextIO] = None,
     stdout: Optional[TextIO] = None,
 ) -> int:
-    """读 stdin 的命令、向 stdout 回事件，直到 EOF。
-
-    返回值是**进程退出码**。
-
-    ⚠️ 管道断开（GUI 被杀 / 崩溃）会让 ``readline()`` 立刻返回 EOF，
-    服务循环随即退出。这是 works.md §4.2 选 stdio 的理由：
-    **生命周期天然绑定，不留孤儿进程。**
-    """
+    """处理 JSON Lines。静置可中断，主管道关闭或任务取消时先清理再退出。"""
     stdin = stdin if stdin is not None else sys.stdin
     stdout = stdout if stdout is not None else sys.stdout
-    # 会话事件（tick / progress）要写到这里。必须挂上，
-    # 否则 run.start 之后 tick 全部丢进黑洞。
     _OUT_STREAM[0] = stdout
+    preparing = None
 
-    while True:
-        try:
-            message = read_message(stdin)
-        except ProtocolError as exc:
-            write_message(stdout, exc.to_event())
-            continue
-
-        if message is None:          # EOF —— 对端关闭
-            return 0
-
+    async def respond(message: dict) -> None:
         try:
             response = await dispatch(message)
         except ProtocolError as exc:
-            write_message(stdout, exc.to_event())
-            continue
-        except Exception as exc:     # noqa: BLE001 —— 兜底，绝不让服务死掉
-            write_message(stdout, ProtocolError(
+            response = exc.to_event()
+        except Exception as exc:
+            response = ProtocolError(
                 "internal", f"处理 {message.get('command')!r} 时异常：{exc}",
-                "这是侧车的 bug，请把上面的 message 一并反馈。",
-            ).to_event())
-            continue
-
+                "请检查侧车日志。",
+            ).to_event()
         if response is not None:
+            if response["event"] == EV_ERROR:
+                response["command"] = message.get("command")
             write_message(stdout, response)
+
+    async def cancel_prepare() -> None:
+        if preparing is not None:
+            preparing.cancel()
+            await asyncio.gather(preparing, return_exceptions=True)
+
+    try:
+        async for msg in _messages(stdin):
+            if isinstance(msg, ProtocolError):
+                write_message(stdout, msg.to_event())
+                continue
+            cmd = msg.get("command")
+            if preparing is not None and preparing.done():
+                await preparing
+                preparing = None
+            if preparing is not None:
+                if cmd in (CMD_DEVICE_CLEANUP, CMD_RUN_STOP):
+                    await cancel_prepare()
+                    preparing = None
+                elif cmd != CMD_ESTIMATE:
+                    write_message(stdout, event(EV_ERROR, code=ERR_BAD_ARGS, command=cmd,
+                                                message="起点正在静置，请等待预置完成"))
+                    continue
+            if cmd == CMD_RUN_PREPARE:
+                _shared_session(_make_emitter()).owner = asyncio.current_task()
+                preparing = asyncio.create_task(respond(msg))
+            else:
+                await respond(msg)
+    except BrokenPipeError:
+        pass
+    finally:
+        # 对端已关闭，禁止向断开的 stdout 写收尾事件。
+        _OUT_STREAM[0] = None
+        await cancel_prepare()
+        try:
+            if _SESSION is not None and _SESSION.needs_cleanup:
+                await _SESSION.cleanup()
+            elif _BRIDGE is not None:
+                await _BRIDGE.aclose()
+        finally:
+            reset_shared_state()
+    return 0

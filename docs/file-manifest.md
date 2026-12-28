@@ -8,21 +8,13 @@
 >
 > | 项 | 值 |
 > | --- | --- |
-> | 版本 | **v15（2026-10-21）** |
-> | 对应 `works.md` | v10 |
+> | 版本 | **v18（2026-12-28）** |
+> | 对应 `works.md` | v13 |
 > | 语言约定 | 代码注释、文档、GUI 文案**一律中文** |
-> | 测试规模 | Python **471 passed** / Swift **79 passed** |
+> | 测试规模 | Python **483 passed** / Swift **86 passed** |
 >
-> ⚠️ **重要前提（v13 更新）**：本文 v1 写作时仓库内**尚无任何代码文件**，
-> 全文描述的都是**待建文件的规格**。截至 v7，**M1 / M2 / M3 均已落地**，
-> `src/vrun/` **16** 个文件与 `app/VRun/` **14** 个源码文件全部有实现（`git ls-files` 逐个核对，v8 新增 `LiveMetrics.swift`，v11 新增 `preview.py`）。
->
-> 因此本文现在的地位是：
->
-> - **已实现部分**（§4.1 §4.2 §4.3 §5）= 接口**契约**，改动须与代码同步；
-> - **未实现部分**（仅剩 M5 的 `README.md`）= 仍是**设计约定**。
->
-> 接手 Agent 应当**先看仓库里有什么**，再对照本文判断某处是「契约」还是「约定」。
+> VRun 1.0.2 的本机构建、启动方式和故障排查见 [README](../README.md)。
+> 代码与协议调整时同步维护 §4、§5 和 `works.md` §4.2、§4.4。
 >
 > ⚠️ **计数纪律（v6 新增，v7 续用）**：本文所有「N 个文件 / N 项」都由 `git ls-files`
 > 加未跟踪新文件**逐个核对**，不手写、不沿用上一版。
@@ -52,7 +44,7 @@
 - 想要「**滑块面板**」→ `app/VRun/Sources/VRunApp/` 里带 ★ 的 4 个文件
 - 想要「**证明它是对的**」→ `tests/` + `tests/golden/estimate.json`
 
-**规模概览**：全项目共 **75 项 = 74 个文件 + 1 个运行时目录**（详见 §10 交叉表）。
+**规模概览**：全项目共 **80 项 = 79 个文件 + 1 个运行时目录**（详见 §10 交叉表）。
 
 ---
 
@@ -138,10 +130,11 @@ flowchart TD
 | --- | --- | --- | --- |
 | `works.md` | 工程文档主文件。另一 Agent 的唯一真相源 | — | ✅ 已存在 |
 | `.gitignore` | 忽略规则（见 §3.1） | M0 | ✅ 已存在 |
-| `LICENSE` | MIT | — | ✅ 已存在 |
+| `LICENSE` | GNU GPL v3 | — | ✅ 已存在 |
 | `requirements.txt` | **pip 层依赖的唯一权威声明** | M0 | ✅ 已存在 |
 | `environment.yml` | conda 环境 `vrun`（python=3.12；pip 段**只引用** `requirements.txt`，不展开包名） | M0 | ✅ 已存在 |
-| `README.md` | 从零上手：建环境 → 跑离线测试 → 连手机 → 开 GUI | M5 | ⬜ 待建 |
+| `README.md` | 从零上手：建环境 → 跑离线测试 → 连手机 → 开 GUI | M5 | ✅ 已完成 |
+| `user_found_problem.md` | 用户反馈原文和验证记录 | — | ✅ 已存在 |
 | `docs/` | 见 §8 | — | ✅ 本轮新建 |
 | `logs/` | 运行记录（**不入库**） | — | 运行时生成 |
 
@@ -315,7 +308,7 @@ PRESETS: dict[str, float] = {
   此时夹紧必须让位，否则测不出边界行为（works.md §3.2 末尾的 ⚠️）。
 - ramp 用 `r0 = 0.8` 而非更真实的 0.6：起跑瞬间不会掉到 6 km/h 以下，
   避免「为了真实反而触发过慢判定」。更冒险的 `r0 = 0.6` 留作「冷启动」预设。
-- `expected_duration()` 用数值积分（梯形法，步长 ≤ 0.05 s）而非一阶近似——
+- `expected_duration()` 用数值积分（中点法，默认步长 0.05 s）而非一阶近似——
   它是 §3.6 那个闭式解的**权威版本**，闭式解只供 GUI 拖动时用。
 - **禁止**在本文件之外出现第二份速度公式（works.md §11）。
 
@@ -641,7 +634,7 @@ class DeviceBridge:
 class SafetyGuard:
     def __init__(self, bridge: DeviceBridge) -> None: ...
 
-    def arm(self) -> None:
+    def arm(self, owner=None) -> None:
         """注册 atexit + SIGINT / SIGTERM 处理器。可重复调用（只生效一次）。"""
 
     def cleanup(self) -> bool:
@@ -673,7 +666,8 @@ class SafetyGuard:
 
 | 情形 | 做法 |
 | --- | --- |
-| 主循环还活着 | `asyncio.run_coroutine_threadsafe` 丢回主循环，限时 5 s |
+| 活跃会话收到信号 | 通知持有任务取消，进入 `finally`，在事件循环中先停引擎再清理 |
+| 其他线程调用同步清理且主循环可用 | `asyncio.run_coroutine_threadsafe` 丢回主循环，限时 5 s |
 | 主循环已死 | 起短命子进程跑 `python -m vrun panic-clear`，限时 30 s |
 
 > ⚠️ **这就是 `scripts/panic-clear.sh` 必须存在的真正原因** ——
@@ -684,7 +678,7 @@ class SafetyGuard:
 `conftest.py` 里进了 `sys.path`，子进程看不到）。而这**恰恰是「程序崩了之后
 才跑」的场景，平时根本不会暴露** —— 保险要是自己也不保险，就毫无意义。
 
-**测试方式**：`tests/test_safety.py` 15 条 + `tests/test_device.py` 19 条，
+**测试方式**：`tests/test_safety.py` 和 `tests/test_device.py`，
 全部用假 bridge，**不需要 iPhone**。核心断言是「三条保险路径都触发过，
 `clear` 也只被调用一次」。
 
@@ -703,7 +697,7 @@ class SafetyGuard:
 | --- | --- |
 | **职责** | works.md §4.2 的协议编解码 + 命令分发表 |
 | **依赖** | `estimate` / `profile`（**不 import 设备层**） |
-| **里程碑** | ✅ **M1 已完成**（`estimate` 分支 + 编解码 + 服务循环）/ ⛔ M2（`run.*` / `device.*` 实装） |
+| **里程碑** | ✅ **M1 已完成**（`estimate` 分支 + 编解码 + 服务循环）/ ✅ M2（`run.*` / `device.*` 实装） |
 
 接口约定：
 
@@ -731,6 +725,10 @@ HANDLERS: dict[str, Callable[..., Awaitable[dict]]] = {
 - **参数校验要在协议层就转成 `ProtocolError`**。放任 `ValueError` 逃逸会被 `serve()`
   的兜底标成 `internal / 这是侧车的 bug，请反馈` —— 但传错参数是**调用方**的问题，
   标错方向会让人白忙一场。
+
+- 命令字段平铺，坐标按纬度、经度排列。`route.set` 校验通过后再发 `run.prepare`。静置完成以 `progress.phase=prepared` 为准。
+- 管道读由事件循环驱动，等待命令期间引擎仍可注入。预置任务可被停止和清理中断。EOF 会先停引擎，再清理和关通道。
+- `device.status` 主动探测连接，`device.cleanup` 回执用 `cleared` 表示清理结果。状态查询本身不会发清除指令。
 
 > **M1 已达成的能力**：滑块面板的**全部数学**现在就能通过 `vrun serve` 端到端跑通，
 > **不依赖 iPhone**（works.md §5.7）。`estimate` 是面板唯一的数据源，它通了，
@@ -837,21 +835,19 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
 
 ---
 
-## 5. Swift GUI · `app/VRun/`（13 个文件）
+## 5. Swift GUI · `app/VRun/`（22 个文件）
 
 > 采用 **SwiftPM 包**而非 Xcode 工程——这样 `swift build` 单独就能构建，
 > 不依赖 Xcode 组件是否装好（这是风险 R-5 的兜底路径）。
 >
-> **实测状态（2026-10-13）**：`swift build` 通过（1.6 s）、`swift test` 16 条全绿、
-> App 实机启动并成功拉起侧车。`run.*` / `device.*` 系列命令仍是 M2 占位，
-> 侧车会返回结构化 `not_implemented`（GUI 里以红色日志明示，不是静默失败）。
+> SwiftPM 包清单、14 个源码文件、7 个测试文件。窗口测试和两轮会话使用真实 Python 管道及替身设备，见 F26。
 
 | 文件 | 职责 | 里程碑 | 状态 |
 | --- | --- | --- | --- |
 | `app/VRun/Package.swift` | SwiftPM 包定义：`swift-tools-version 6.2`、`platforms: [.macOS(.v26)]`、链接 MapKit + CoreLocation、可执行目标 `VRunApp` + 测试目标 `VRunAppTests` | M3 | ✅ |
 | `Sources/VRunApp/VRunApp.swift` | `@main` 入口；窗口装配；`locateRepoRoot()` 解析仓库根；启动时兜底 `device.cleanup` | M3 | ✅ |
 | `Sources/VRunApp/RouteCanvas.swift` | `MKMapView` 的 `NSViewRepresentable` 封装：钢笔点选画折线、自绘绿圈起点提示（`GreenDotView`）。内含子类化 `PenMapView`（接管 mouseDown/Dragged/Up）与 `ClickPhase` 判定 | M3 | ✅ |
-| `Sources/VRunApp/RouteModel.swift` | 路线点集与编辑（加点、撤销、缩放、haversine 累计长度）；与绘制解耦 | M3 | ✅ |
+| `Sources/VRunApp/RouteModel.swift` | 路线点集与编辑（加点、撤销、缩放、裁剪、haversine 累计长度）；与绘制解耦 | M3 | ✅ |
 | `Sources/VRunApp/SpeedPanel.swift` ★ | works.md §5.1 面板：配速线性滑块 + 吸附点、距离/采样率/噪声选择器、读数、R1–R5 判定、漂移提示 | M3 | ✅ |
 | `Sources/VRunApp/PreviewMath.swift` ★ | §3.6 闭式解、§3.5 `sigmaApparent`、§5.3 安全带与三级判定、§5.2 滑块映射的 Swift 镜像 | M3 | ✅ |
 | `Sources/VRunApp/SafetyBand.swift` ★ | §5.3 色带绘制（绿/黄/红 + 游标），含「严苛档无安全带」的退化渲染 | M3 | ✅ |
@@ -859,8 +855,8 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
 | `Sources/VRunApp/SessionController.swift` | 会话状态机（空闲→预置→运行→暂停→停止→已清理）；§5.7 的滑块锁定；**同时是 `SidecarClientDelegate` 的唯一实现** | M3 | ✅ |
 | `Sources/VRunApp/SidecarClient.swift` | `Process` + `Pipe` 启动侧车；JSON Lines 逐行解码；解释器经 `resolve_python.sh` 解析 | M3 | ✅ |
 | `Sources/VRunApp/LogPanel.swift` + `LogStore` | 可滚动彩色日志、按天筛选、debug 开关、自动滚动 | M3 | ✅ |
-| `Sources/VRunApp/MainView.swift` | 窗口布局（依草图）：可拖宽左栏 + 右侧竖排钢笔工具栏 + 右下状态浮窗 + 四角 overlay | M3 | ✅ |
-| `Sources/VRunApp/Style.swift` | Liquid Glass 设计令牌、`GlassPanel` / `PanelHeader` / `Chip` / `KV` 组件 | M3 | ✅ |
+| `Sources/VRunApp/MainView.swift` | 原生窗口工具栏、可调宽左栏、地图左上角绘制工具、底部会话与实时进度、250 ms 预览校验 | M3 | ✅ |
+| `Sources/VRunApp/Style.swift` | 系统语义色、地图浮层、`Metric` 数值列与 `PresetButton` 等宽快选 | M3 | ✅ |
 | `src/vrun/soak.py` ★★ | **M4 真机长跑压测**（`vrun soak`）：无头驱动 `prepare → start → 到点 stop → cleanup`，产出「丢失点数 + 延迟分位数 + 覆盖时长 + 清理确认」四件套。判定四红线；**不走 GUI**，压测不依赖人工点击。见 findings F15 |
 | `src/vrun/preview.py` ★★ | **M4 离线预览**（`vrun soak --dry-run`）：不连手机跑完整轨迹，算出校园 App 在 R1–R5 下的判定（逐点 / 平滑**两种口径**）+ 电子围栏最远距离 + 平滑窗口敏感性。0.2 秒出 19 分钟的结论。见 F16 / F17 |
 | `src/vrun/route.py` 的 `circle_points` / `circle_route` / `circle_route_to` ★★ | **同一个圆重复 N 圈，几何完全重合** ⇒ 围栏半径（15 m）与总里程（3.2 km）解耦。顶点严格在圆上、弦恒在圆内 ⇒ 无噪声时离圆心 ≤ 半径。见 F16 |
@@ -875,8 +871,8 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
 | `Tests/VRunAppTests/RouteModelNotificationTests.swift` ★ | 证明 `@Published` 的 `objectWillChange` 每次都发（5 条）；用于**证伪**「观察链失效」的假设 | M3 | ✅ |
 | `Tests/VRunAppTests/LiveMetricsTests.swift` ★★ | **跨语言契约**（解码 `tests/golden/session_events.json`）+ 摄入/派生量/文案 + MapKit 真身（当前位置 annotation）+ `SessionController` 接线。F14 的回归锁 |
 | `Tests/VRunAppTests/GreenDotMapKitTests.swift` ★★ | **MapKit 真身集成测试**（5 条）：把绿圈塞进带窗口的 `MKMapView`，走 `addAnnotation` + `setCenter`。F13 的回归锁 —— 修复前会把 abort 变成可捕获的 `NSGenericException`，直接印出 MapKit 的 reason | M3 | ✅ |
-| `app/VRun/bundle/Info.plist` | 应用元信息（Bundle ID / 版本 / 最低系统版本） | M5 | ⬜ 未写（现由 `scripts/build_app.sh` 在组装时生成） |
-| `scripts/build_app.sh` | M5：组装 `VRun.app`（Info.plist + 可执行文件 + `Resources/repo` 符号链接 + ad-hoc 签名） | M5 | ✅ |
+| `Tests/VRunAppTests/SessionFlowTests.swift` | 测试真实窗口、路线重绘、缩小窗口后整条路线的可见性、跨进程通信、暂停和清理。可选导出测试窗口截图 | M3 | ✅ |
+| `scripts/build_app.sh` | M5：组装 `VRun.app`（Info.plist + 可执行文件 + `Resources/repo` 侧车副本 + ad-hoc 签名） | M5 | ✅ |
 
 ### 5.0.1 与草图的差异说明（**重要**）
 
@@ -884,7 +880,7 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
 
 | 新增 | 草图依据 | 为什么需要 |
 | --- | --- | --- |
-| 左栏**可拖动调宽 + 可折叠**（`divider` + 右上角悬浮按钮） | 草图标了「DK 可调面板」与悬浮按钮 | 滑块面板窄了读数被截断、宽了浪费地图；折叠后纯看地图 |
+| 左栏**可拖动调宽 + 可折叠**（分隔线和标题栏左侧开关） | 草图标了「DK 可调面板」与悬浮按钮 | 滑块面板窄了读数被截断、宽了浪费地图；折叠后纯看地图 |
 | 独立**日志面板**，支持按天筛选、debug 开关 | 草图左下角的日志块 | 1 Hz tick 会淹没有用信息，按天筛选才查得动历史 |
 
 ### 5.1 与 `works.md` §4.4 的差异说明（**重要**）
@@ -921,12 +917,12 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
   export VRUN_REPO_ROOT=/Users/yuanjun/Documents/Virtual_Location_Software_For_Apple
   /tmp/vrun-swift/out/Products/Debug/VRunApp
   ```
-  打包后走 `VRun.app/Contents/Resources/repo` 符号链接即可，无需环境变量。
+  打包后走 `VRun.app/Contents/Resources/repo` 内置副本即可，无需环境变量。
 - GUI 被强杀时**无法保证清理**。因此 `SessionController` 要在 App **启动时主动发一次
   `device.cleanup`**，把上一次崩溃残留的虚拟定位一并扫掉。
-- 四个角上的 overlay **各占一角**：钢笔工具栏右侧居中、状态浮窗右下、提示左上、
-  开合按钮右上。**不要**把它们放进同一个 `ZStack` —— 默认都是 `.center` 对齐，
-  会叠在一起（草图布局已踩过一次，见 `MainView.mapArea`）。
+- `Models.swift` 的 `MapCoordinates` 定义底图坐标换算。`RouteCanvas` 落点时转入 WGS-84，绘制折线、绿圈、顶点和实时标记时转回所选底图坐标。见 F29。
+- 地图左上角是绘制、撤销和显示全程。加点、撤销和收笔只更新图形。点击准星、缩放或裁剪路线会请求重新取景。非绘制状态下，窗口尺寸稳定 150 ms 后自动显示全程。下方会话面板常驻，侧栏折叠后仍能停止和清理。
+- 冷启动和刷新共用 20 秒连接上限，界面等待 30 秒。真机首次回落到用户态隧道耗时超过 10 秒，详见 F28。
 - SwiftPM 的 `.build/` **同样不能放在 `~/Documents` 里**。`swift test` 会在
   **编译全部通过之后**才在签名 `.xctest` 时报 `resource fork ... detritus`，
   症状极具迷惑性。所有 Swift 命令一律加 `--scratch-path /tmp/vrun-swift`。
@@ -941,7 +937,7 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
   | 菜单栏是别的 app 的 | 同上，进程没有自己的菜单栏身份 |
 
   所以 `scripts/build_app.sh` 不是「锦上添花的打包步骤」，而是**开发态的必需品**。
-  打包后 `Contents/Resources/repo` 符号链接已经指向仓库根，
+  打包后 `Contents/Resources/repo` 带有侧车、解释器解析脚本和紧急清理脚本，
   **不再需要** `VRUN_REPO_ROOT` 环境变量（只有直接跑裸可执行文件时才需要）。
 - ⚠️ 写 `.sh` 时注意 **locale**：`LANG=C.UTF-8` 下 bash 解析 `$VAR中文标点`
   会把多字节字符算进变量名，报 `VAR?: unbound variable`（实测踩到）。
@@ -958,13 +954,7 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
   正解：私有 `@Published` 存储 + 对外计算属性，**在写入侧夹紧一次**
   （`SessionController.speedKmh`）。回归护栏
   `testSpeedSetterDoesNotRecurse`（2200 次连续写入，旧实现下会直接打死测试进程）。
-- ⚠️ 顶部控件要自己掌控：窗口用 `.windowStyle(.hiddenTitleBar)`。
-  系统标题的占位宽度**随窗口宽度变化**，侧栏按钮无论摆在红绿灯后还是固定 x
-  都会和标题撞上；隐藏标题后整条顶部独占，按钮位置才是确定的。
-  内容视图会延伸到标题栏底下，所以要把控件提上去得用**负偏移**
-  （`MainView.titleBarInset` = 实测 37 pt）。
-- ⚠️ `glassEffect` 只画折射层，**不给内容留白**。
-  浮窗里的文字必须显式 `.padding`，否则会直接压在玻璃边缘上（实测看着像被裁了一刀）。
+- 使用系统标题栏布置侧栏按钮和路线工具，避免手算红绿灯位置。参数区可滚动，日志默认折叠。运行面板按实际宽度选择单排或分排。
 
 ---
 
@@ -979,7 +969,7 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
 | `tests/test_noise.py` | 同种子**逐字节一致**；后验 σ 与自相关符合设定 ±10%；跳点开关 | M1 |
 | `tests/test_engine.py` | **假时钟离线跑完 3 km**；平均速度 ±1%；总距离 ±0.5%；**`reset()` 与 `run()` 的语义分工** | M1 |
 | `tests/test_estimate.py` ★ | §5.4 golden 全表逐行断言；严苛档返回 `None`；贴线不阻止 | M1 |
-| `tests/test_cli.py` | `--distance` 的**缺省语义**（路线不被无声缩放）；设备子命令未实现时的降级路径 | M1 |
+| `tests/test_cli.py` | `--distance` 的**缺省语义**（路线不被无声缩放）；模拟设备未连接时的错误路径 | M1 |
 | `tests/test_ipc.py` | 协议编解码（flush / 中文不转义）；`estimate` 分支不 import 设备层；坏消息不杀服务循环；**真起子进程的端到端** | M1 |
 | `tests/golden/estimate.json` ★ | §5.4 全表基准数据，**pytest 与 Swift 单测共用** | M1 |
 | `tests/test_env_resolution.py` | F7 回归：解出的解释器可用 / 版本 3.12 / 含项目依赖；环境名不存在时**报错而非静默回落** | M0 |
@@ -994,7 +984,7 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
 | `tests/test_injection_resilience.py` ★★ | **F22**：注入超时**降级继续**而不是毁掉整场验收；超时与硬失败**分流**（`timeout_exhausted` 标记）；连续失败**有上限**、成功一次**清零**；线程侧等待余量**严格大于**设备最坏耗时；降级在报告里**看得见**。10 条 | M4 |
 | `tests/test_session_golden.py` | 跨语言基准 `tests/golden/session_events.json` 的 Python 侧断言 | M3 |
 | `tests/golden/session_events.json` ★ | 侧车事件流的**跨语言契约**（Python 与 Swift 两侧共用） | M3 |
-| `tests/test_coord_system.py` | WGS-84 / GCJ-02 / BD-09 换算与 `--coord-system` 透传 | M4 |
+| `tests/sidecar_stub.py` | 真实侧车和模拟设备。记录注入与清理顺序，供 Swift 和 Python 跨进程测试复用 | M3 |
 | `tests/test_offset_editor.py` ★ | 参考路径拟合的三条命门：缩放**必须**作用于几何（漏了残差 2.2 m → 30+ m）；平移**必须**由最小二乘吃掉（锚点差异 31 m）；同形状路线**按长度择优**（`near_me.json` 与 `s2_3k2.json` 是同一个矩形）。另含「未改动时逐字节还原原 CSV」与模板 JS 语法检查 | 工具 |
 
 ### 6.1 关于 `golden/estimate.json`
@@ -1031,13 +1021,14 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
 
 ---
 
-## 7. 脚本 · `scripts/`（5 个）
+## 7. 脚本 · `scripts/`（6 个）
 
 | 文件 | 职责 | 状态 |
 | --- | --- | --- |
 | `scripts/resolve_python.sh` ★ | **解释器路径的唯一入口**（F7）：`$VRUN_PYTHON` → `envs_dirs` 探测 → `conda env list --json` → 约定位置兜底 | ✅ M0 |
 | `scripts/panic-clear.sh` ★ | **保险链的最后一环**：GUI 崩溃或进程被杀后，一条命令恢复定位。`SafetyGuard` 在主事件循环已死时**自动**起它（`python -m vrun panic-clear`），不是可选脚本 | ✅ M2 |
-| `scripts/build_app.sh` | `swift build -c release` → 组装 `VRun.app`（Info.plist + 可执行文件 + `Resources/repo` 符号链接 + ad-hoc 签名） | ✅ M5 |
+| `scripts/build_app.sh` | `swift build -c release` → 组装 `VRun.app`（Info.plist + 可执行文件 + `Resources/repo` 侧车副本 + ad-hoc 签名） | ✅ M5 |
+| `scripts/app_icon.swift` | 用 AppKit 绘制各尺寸图标，供 `iconutil` 生成 icns | ✅ M5 |
 | `scripts/offset_editor.py` | 读一份轨迹日志 CSV + 匹配路线 JSON → 生成**自包含**的拖拽编辑器 HTML（`logs/<name>_editor.html`）。核心是**参考路径拟合**：缩放系数搜索 + 最小二乘平移，残差 RMS 太大就**不挂参考路径** | ✅ 工具 |
 | `scripts/offset_editor_template.html` | 上述页面的模板（内联 CSS/JS，`__PAYLOAD__` 是数据占位符）。改版式改这里，改完重跑生成器 | ✅ 工具 |
 
@@ -1045,23 +1036,8 @@ vrun serve                                    # JSON Lines 走 stdin/stdout
 > M0 的环境检查是**手动**做的（记录在 `docs/preflight.md`），
 > 后来证明一张表比两个脚本更好用，所以没有补。
 
-**所有脚本的头部必须包含**：
-
-```bash
-# ⚠️ conda 不在非交互 shell 的 PATH，必须用全路径
-CONDA=/Users/yuanjun/miniconda3/bin/conda
-```
-
-这条备忘在 works.md §1.3 已实测确认（`command -v conda` 为空）。
-
-**但它只覆盖 conda 本体。解释器另有一条更硬的规则（F7）：**
-
-> ❌ 不许写 `/Users/yuanjun/miniconda3/envs/vrun/bin/python`
-> ✅ 一律 `PY="$(scripts/resolve_python.sh)"`
-
-两者**刻意区别对待**：`~/miniconda3` 是安装位，不会自己挪；
-而**环境**的位置由 `conda config` 的 `envs_dirs` 决定，本机就落在 `~/.conda/envs`。
-稳定性不同，不该一刀切。
+脚本避免依赖交互式 shell 的 PATH。解释器统一经 `scripts/resolve_python.sh` 解析。
+`scripts/build_app.sh --no-open --archive` 先在临时子目录中组装、签名和校验，再替换同一应用的旧构建并生成压缩包。`Info.plist` 在此生成。`dist/` 仅用于本地存放压缩包。
 
 ### 7.1 `resolve_python.sh`：解释器路径的唯一入口（F7 的产物）
 
@@ -1151,16 +1127,16 @@ environment.yml            ← conda 层：python 版本、conda 包
 | **M0** 环境与生死验证 | `scripts/resolve_python.sh`、`probe/ProbeApp/ProbeApp.swift`、`probe/ProbeApp.xcodeproj/project.pbxproj`、`docs/preflight.md`（4）+ `tests/test_env_resolution.py`（1） | 5 | ✅ |
 | **M1** 轨迹内核与估算 | ① 纯计算层 7（`geo`/`route`/`profile`/`noise`/`engine`/`estimate`/`preview`）+ `ipc.py` + `recorder.py` + `cli.py` + `__init__.py` + `__main__.py`（12）+ `tests/` 10 | 22 | ❌ |
 | **M2** 设备桥与会话 | `device.py`、`safety.py`、`session.py`、`scripts/panic-clear.sh`（4）+ `tests/` 3 | 7 | ✅ **真机已验**（6 点移动测试） |
-| **M3** macOS GUI | `app/VRun/` 全部（`Package.swift` + 14 源 + 6 测试 = 21）+ `tests/` 2 | 23 | ❌（可对假数据离线调试） |
+| **M3** macOS GUI | `app/VRun/` 全部（`Package.swift` + 14 源 + 7 测试 = 22）+ `tests/` 3 | 25 | ❌（可对假数据离线调试） |
 | **M4** 冒烟验证 | `src/vrun/soak.py`、`docs/findings.md`（2）+ `tests/` 5 | 7 | ✅ |
-| **M5** 打包与文档 | `scripts/build_app.sh`（`README.md` ⬜ 待建） | 1 | ❌ |
+| **M5** 打包与文档 | `scripts/build_app.sh`、`scripts/app_icon.swift`、`README.md` | 3 | ❌ |
 | **工具（跨阶段）** | `scripts/offset_editor.py`、`scripts/offset_editor_template.html`、`tests/test_offset_editor.py`（3） | 3 | ❌ |
 | **文档（跨阶段）** | `docs/file-manifest.md`（本文） | 1 | — |
 | **运行时** | `logs/`（**不入库**） | 1 | — |
-| **合计** | | **76** | |
+| **合计** | | **80** | |
 
-> **76 项 = 75 个文件 + 1 个运行时目录。**
-> 其中 **M1 的 22 项 + M3 的 23 项 + 工具的 3 项 = 48 项（约 63%）可以全离线开发与验证**。
+> **80 项 = 79 个文件 + 1 个运行时目录**。按 Git 跟踪文件和未忽略的新文件核对。
+> `dist/`、SwiftPM 缓存、测试缓存和坐标日志均不计入源文件。
 
 > ⚠️ 本表在 v6 之前长期与正文不一致：分项加总 53、合计却写 54、页首又写「48 个文件」，
 > 且还列着**从未实现**的 `bootstrap_env.sh` / `preflight.sh`。
@@ -1199,6 +1175,9 @@ environment.yml            ← conda 层：python 版本、conda 包
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
 | 2026-10-21 | **v16** | **M4 验收达成 + App 判定口径定案**：① 望江真机跑通（3204.4 m / 1164 点 / **19:24**，**ETA 差 +0.73 s**、**1162 次注入 0 丢失 0 超时**、清理已确认）；② 用户在校园 App 上确认：**判有效**、里程 **约 3.09 km**、速度 **约 10 km/h（配速 6'00"）** ⇒ 三条规则被**实测钉死**：**计距口径 = 5 秒滑动平均**（正是 `plan_laps` 搜圈数用的口径 ⇒ 34 圈不多不少）、**速度判定看平均值不是瞬时值**（⇒ R3「最低速度 ≥ 6 km/h」对这个 App **不适用**，这解释了它一直「判负」的真正原因）、**真实电子围栏半径 > 21.37 m**（⇒ 30 m 直径的圈够用，不必缩到 15 m）；③ R1–R5 全部落定；④ 同步更新 `works.md` §6 M4 清单与 `docs/findings.md` F16 |
+| 2026-12-28 | **v18** | 修正高德底图与手机的坐标换算，补充地图点击、设备写入及回显测试。见 F29。 |
+| 2026-12-22 | **v17** | 更新主窗口布局和取景逻辑，ProbeApp 增加真机回调观测，修复启动清理和刷新等待时间。见 F28。 |
+| 2026-12-22 | **v16** | M5 完成。增加 README、图标脚本、跨进程替身及窗口和会话测试。更新协议与清理时序，校验解压后的应用包。 |
 | 2026-10-21 | **v15** | **F24 + F25**（望江真机跑挂在第 653 点后挖出来的两个报告 bug）：① **F24 报告谎报「清理已确认」** —— `DeviceBridge.clear()` 在通道已断时吞掉异常并返回 `False`，而 `SafetyGuard.acleanup()` **丢弃**了这个返回值、无条件 `return True`，于是「手机可能还卡在注入位置上」被写成了「清理已确认」（安全红线上的谎报，与 F15 同家族但更重）；修法：保险读设备层的返回值、**借循环清理失败就转子进程 `panic-clear`**、报告带**原因**；② **F25「计划」取错基数** —— CLI 到点模式把 `duration_s` 传成**引擎超时上限**（路线时长 × 1.6 + 120 s），而 `soak()` 一律拿它当计划时长的基数 ⇒ 报「计划 5460.3 m / 1966 个点」而真实路线只有 **3204.4 m / 1154 个点**（进度条也因此一直显示 32%）；修法：到点模式改用**路线长度 + 闭式解 ETA**；③ 测试 464 → **471** Python（Swift 79 不变），**7 组变异全部命中**（F24 4 组 + F25 3 组）；④ 顺带查清那轮真机跑挂掉的原因：`userspace tunnel transport closed (device disconnected?)` —— `pymobiledevice3` 的 docstring 明说这是「USB 线被拔」那一类，事后 `panic-clear` 报 `No such service: com.apple.instruments.dtservicehub`（该服务只在设备**解锁**时存在），⇒ **最可能是 iPhone 自动锁屏**；下一轮前必须把「自动锁定」设成「永不」 |
 | 2026-10-21 | **v14** | **F22 修复 + F23 坐标判定**：① `device.py`：单次注入超时 **2 s → 5 s**（真机长尾 max 2003 ms，2 s 阈值**正好卡在长尾上** —— 把「慢」当成了「死」）；`InjectionError` 增加 `timeout_exhausted` 标记，**由设备层如实给出**；② `session.py`：超时**降级继续**（跳点 + 计数 + 发 `error` 事件 code `injection_degraded`），**连续** 5 次才放弃会话，成功一次就清零；非超时类错误（通道断了）**立刻失败**不走降级；`_inject_timeout()` 改为**严格大于**设备层最坏耗时（原先与最坏**恰好相等**，会把 `InjectionError` 变成 `TimeoutError` 而丢掉「超时」这个信息）；③ `soak.py` 报告新增「降级跳过 N 点」一行；④ 新增 `tests/test_injection_resilience.py`（10 条），**10 组变异全部命中**；⑤ 查明望江坐标 `30.628212, 104.084842` 是 **GCJ-02**（真值 WGS-84 `30.630627, 104.082312`）—— 靠**让地图把点画出来**判定（卫星底图上跑道正中央），登记 F23；⑥ 测试规模 448 → **464** Python（Swift 79 不变）；⑦ §6 测试 22 → **23** 个文件 |
 | 2026-10-19 | **v12** | **离线轨迹点拖拽编辑器（工具层）**：① 新增 `scripts/offset_editor.py` + `scripts/offset_editor_template.html` —— 读 `logs/*.csv` 生成**自包含** HTML，浏览器里用鼠标拖动采样点，实时看「相对原始位置」与「相对理想路径」两种偏移，导出为新 CSV（**原文件不动**）；② 新增 `tests/test_offset_editor.py`（13 条），锁住参考路径拟合的三条命门 —— 缩放必须**同时**作用于几何（漏了残差 2.2 m → 30+ m，且不报错）、平移必须由**最小二乘**吃掉（路线缩放锚点差异实测 31 m）、同形状路线按**长度**择优（`near_me.json` 与 `s2_3k2.json` 是同一个矩形，残差打平）；③ §6 测试 16 → **21** 个文件、§7 脚本 3 → **5** 个；④ 计数全面重核：v11 之后仓库又长了一批文件，§10 交叉表与页首计数由 **55 项重建为 75 项**（74 个文件 + 1 个运行时目录），`user_found_problem.md` 此前未登记，一并补入；⑤ 记录：**Python 446 passed**（共收集 448），另有 **2 条在建用例待修**（`test_cli.py` 的 GCJ-02 期望值 30.630629 vs 实得 30.630627，差 0.2 m —— 属坐标系功能在建，与本轮无关）—— **已在 v13 修好**（黄金值随 12 cm 偏差的修正而更新，现 448 passed 全绿） |

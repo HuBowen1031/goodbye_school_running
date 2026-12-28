@@ -19,7 +19,6 @@ struct LogPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             header
-            dayFilter
             Divider().opacity(0.35)
             if store.visible.isEmpty {
                 empty
@@ -33,7 +32,12 @@ struct LogPanel: View {
                         }
                         .padding(.trailing, 4)
                     }
-                    .onChange(of: store.visible.count) { _, _ in
+                    .onAppear {
+                        if store.autoScroll, let last = store.visible.last {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: store.visible.last?.id) { _, _ in
                         if store.autoScroll, let last = store.visible.last {
                             withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                         }
@@ -46,56 +50,43 @@ struct LogPanel: View {
     // MARK: 头
 
     private var header: some View {
-        PanelHeader(icon: "terminal", title: "运行日志",
-                    subtitle: "注入状态 · IPC 通道") {
-            HStack(spacing: 4) {
-                Image(systemName: store.autoScroll ? "arrow.down.circle.fill" : "arrow.down.circle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(store.autoScroll ? Color.accentColor : Color.secondary)
-                    .onTapGesture { store.autoScroll.toggle() }
-                Image(systemName: store.showDebug ? "eye.fill" : "eye.slash")
-                    .font(.system(size: 10))
-                    .foregroundStyle(store.showDebug ? Color.accentColor : Color.secondary)
-                    .onTapGesture { store.showDebug.toggle() }
-                Image(systemName: "trash")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .onTapGesture { store.clear() }
-            }
-        }
-    }
-
-    // MARK: 按天筛选
-
-    private var dayFilter: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                Chip(text: "全部", active: store.dayFilter == nil) { store.dayFilter = nil }
-                ForEach(store.days, id: \.self) { d in
-                    Chip(text: store.shortDay(d),
-                         active: store.dayFilter == d,
-                         tint: .warnYellow) {
-                        store.dayFilter = (store.dayFilter == d) ? nil : d
-                    }
+        HStack(spacing: 10) {
+            Menu {
+                Button("全部日期") { store.dayFilter = nil }
+                ForEach(store.days, id: \.self) { day in
+                    Button(store.shortDay(day)) { store.dayFilter = day }
                 }
+            } label: {
+                Text(store.dayFilter.map(store.shortDay) ?? "全部日期")
             }
+            .fixedSize()
+            Spacer()
+            Button("跟随最新日志", systemImage: store.autoScroll ? "arrow.down.circle.fill" : "arrow.down.circle") {
+                store.autoScroll.toggle()
+            }
+            .help("自动滚动到最新日志")
+            Button("显示调试日志", systemImage: store.showDebug ? "eye.fill" : "eye.slash") {
+                store.showDebug.toggle()
+            }
+            .help("显示或隐藏调试日志")
+            Button("清空日志", systemImage: "trash") { store.clear() }.help("清空日志")
         }
-        .frame(height: 18)
+        .buttonStyle(.borderless)
+        .labelStyle(.iconOnly)
+        .controlSize(.small)
     }
-
-    // MARK: 单行
 
     private func row(_ e: LogEntry) -> some View {
         HStack(alignment: .top, spacing: 5) {
             Text(Self.clock.string(from: e.date))
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.quaternary)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
             Text(e.level.symbol)
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(Color.level(e.level))
                 .frame(width: 9)
             Text(e.text)
-                .font(.system(size: 10))
+                .font(.system(size: 12))
                 .foregroundStyle(e.level == .debug ? .secondary : .primary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -105,7 +96,7 @@ struct LogPanel: View {
 
     private var empty: some View {
         Text(store.dayFilter == nil ? "暂无日志" : "这一天没有日志")
-            .font(.system(size: 10))
+            .font(.system(size: 12))
             .foregroundStyle(.tertiary)
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.vertical, 14)
@@ -138,7 +129,10 @@ final class LogStore: ObservableObject {
         if entries.count > cap { entries.removeFirst(entries.count - cap) }
     }
 
-    func clear() { entries.removeAll() }
+    func clear() {
+        entries.removeAll()
+        dayFilter = nil
+    }
 
     /// 有哪些天（倒序，最新在前）
     var days: [String] {

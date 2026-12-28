@@ -39,6 +39,15 @@ from vrun.route import Route  # noqa: E402
 LAT0, LON0 = 30.5535, 103.9910
 
 
+@pytest.fixture(autouse=True)
+def no_real_device(monkeypatch):
+    """离线套件禁止走到 USB 探测，包括 CLI 的紧急清理用例。"""
+    async def forbidden(self):
+        pytest.fail("测试尝试连接真实 iPhone，请注入假设备")
+
+    monkeypatch.setattr("vrun.device.DeviceBridge._connect_lockdown", forbidden)
+
+
 @pytest.fixture
 def square_route() -> Route:
     """一个约 2 km 的方形环，测试里最常用的赛道形状。"""

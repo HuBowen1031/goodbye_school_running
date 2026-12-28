@@ -47,44 +47,43 @@ final class PreviewMathTests: XCTestCase {
 
     // MARK: - §3.6 配速 / ETA（§5.4 基准表）
 
-    func testPaceAtGoldenSpeeds() {
-        let expected: [(Double, String)] = [(6.0, "10:00"), (8.0, "7:30"), (9.0, "6:40"),
-                                            (10.0, "6:00"), (10.2, "5:53"), (12.0, "5:00"),
-                                            (12.4, "4:50"), (13.0, "4:37"), (14.0, "4:17"),
-                                            (16.5, "3:38"), (17.0, "3:32")]
-        for (kmh, doc) in expected {
-            XCTAssertEqual(PreviewMath.paceText(PreviewMath.pace(kmh: kmh)), doc,
-                           "\(kmh) km/h 的配速与基准表不符")
+    private struct Table: Decodable {
+        struct Row: Decodable {
+            let speed_kmh: Double
+            let pace: String
+            let eta_s: Double
+            let safety: String
+            let known_anomaly: Bool?
+        }
+        let rows: [Row]
+    }
+
+    @MainActor
+    private func goldenRows() throws -> [Table.Row] {
+        let url = MainView.locateRepoRoot().appendingPathComponent("tests/golden/estimate.json")
+        let table = try JSONDecoder().decode(Table.self, from: Data(contentsOf: url))
+        XCTAssertEqual(table.rows.count, 11)
+        return table.rows
+    }
+
+    @MainActor
+    func testPaceAtGoldenSpeeds() throws {
+        let sigma = PreviewMath.sigmaApparent(dt: 1, level: .realistic)
+        for row in try goldenRows() {
+            XCTAssertEqual(PreviewMath.paceText(PreviewMath.pace(kmh: row.speed_kmh)), row.pace)
+            XCTAssertEqual(PreviewMath.color(kmh: row.speed_kmh, sigmaV: sigma).rawValue, row.safety)
         }
     }
 
-    /// ★ §3.6 修正 ETA —— 逐行对齐 §5.4（3 km 距离）
-    ///
-    /// ⚠️ **比的是秒，不是字符串。** §5.4 的「修正 ETA」列是 Python 侧
-    /// `expected_duration()` 的**数值积分**结果；这里的 `closedFormEta`
-    /// 是 GUI 拖动时用的一阶近似（§3.6）。两者在 §5.6 的契约内允许差 1 s，
-    /// 而 1 s 足以让**显示的秒数**跳一格 —— 12.4 km/h 那行就是这个情况
-    /// （近似 878.76 s vs 精确 878.0 s，取整后 14:39 vs 14:38，findings F10）。
-    /// 所以真正的验收标准是秒级容差，不是文本相等。
-    func testClosedFormETAMatchesGoldenTable() {
-        // (速度, §5.4 表格文本, 该行的精确积分秒数)
-        let expected: [(Double, String, Double)] = [
-            (6.0, "30:13", 1813), (8.0, "22:40", 1360), (9.0, "20:10", 1210),
-            (10.0, "18:09", 1089), (10.2, "17:48", 1068), (12.0, "15:08", 908),
-            (12.4, "14:38", 878), (13.0, "13:58", 838), (14.0, "12:59", 779),
-            (16.5, "11:01", 661),
-            // ⚠️ 17.0 行**故意排除**：文档 10:47 与两侧实现都对不上，
-            // findings.md F3 已登记为文档异常（疑似按 v_ceil 算过）。
-        ]
-        for (kmh, doc, exactS) in expected {
-            let got = PreviewMath.closedFormEta(distanceM: 3000, kmh: kmh)
-            // ★ 契约本身：§5.6 允许 1 s，超出即意味着近似该被换掉
-            XCTAssertEqual(got, exactS, accuracy: 1.0,
-                           "\(kmh) km/h：闭式解 \(got) s 偏离精确值 \(exactS) s 超过 1 s")
-            // 绝大多数行的显示文本也应当一致（F10 那行除外）
-            if kmh != 12.4 {
-                XCTAssertEqual(PreviewMath.durationText(got), doc,
-                               "\(kmh) km/h 的修正 ETA：基准 \(doc) vs 实现 \(PreviewMath.durationText(got))")
+    @MainActor
+    func testClosedFormETAMatchesGoldenTable() throws {
+        for row in try goldenRows() {
+            let got = PreviewMath.closedFormEta(distanceM: 3000, kmh: row.speed_kmh)
+            // F3 的 17 km/h 行保留历史文档值，单独核对数值积分结果。
+            let exact = row.known_anomaly == true ? 641.9 : row.eta_s
+            XCTAssertEqual(got, exact, accuracy: 1)
+            if row.speed_kmh != 12.4 && row.known_anomaly != true {
+                XCTAssertEqual(PreviewMath.durationText(got), PreviewMath.durationText(exact))
             }
         }
     }

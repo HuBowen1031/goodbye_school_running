@@ -22,3 +22,6 @@ logs/
 
 # —— 探针 App 构建产物 ——
 probe/build/
+
+# 本机构建的可安装压缩包
+dist/

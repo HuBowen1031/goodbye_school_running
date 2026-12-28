@@ -264,6 +264,7 @@ class DeviceBridge:
 
         self._status = DeviceStatus()
         self._lock = asyncio.Lock()
+        self._needs_clear = False
 
         # ★ 注入延迟分布。刻意**不放进 DeviceStatus** ——
         #   那是每秒推给 GUI 的状态快照，塞进一个随时间增长的可变列表，
@@ -318,11 +319,27 @@ class DeviceBridge:
             if self._status.phase == Phase.READY and self._loc is not None:
                 return self._status
 
-            await self._connect_lockdown()
-            await self._ensure_ddi()
-            await self._ensure_tunnel()
-            await self._open_channel()
+            try:
+                await self._connect_lockdown()
+                await self._ensure_ddi()
+                await self._ensure_tunnel()
+                await self._open_channel()
+            except (Exception, asyncio.CancelledError):
+                # 释放半开的通道，允许解锁或重新插线后再刷新。
+                await self._close_channels()
+                raise
             return self._status
+
+    async def refresh(self) -> DeviceStatus:
+        """用户主动刷新时读一次设备，避免拔线后照旧回报缓存的 READY。"""
+        if self._lockdown is not None and self._status.phase == Phase.READY:
+            try:
+                await asyncio.wait_for(self._lockdown.get_value(key="ProductType"), timeout=3)
+            except Exception as exc:
+                await self._close_channels()
+                self._set_status(error="设备连接已断开，请重新插线后刷新")
+                raise DeviceNotFound(self._status.error) from exc
+        return await self.connect()
 
     async def _connect_lockdown(self) -> None:
         from pymobiledevice3.lockdown import create_using_usbmux
@@ -342,10 +359,11 @@ class DeviceBridge:
                 "请检查：USB 已插 / 已信任此电脑 / 开发者模式已开启。"
             ) from exc
 
-        name = self._lockdown.udid
+        name = self._lockdown.display_name or self._lockdown.product_type or "iPhone"
         self._set_status(
             connected=True,
             device_name=name,
+            ios_version=self._lockdown.product_version,
             phase=Phase.LOCKDOWN,
             error=None,
         )
@@ -473,6 +491,8 @@ class DeviceBridge:
         last: Optional[BaseException] = None
         timed_out = False
         async with self._lock:
+            # 超时也可能已经发出，必须在首次尝试前标记。
+            self._needs_clear = True
             for attempt in range(tries + 1):
                 # ★ 计时**只包住这一次尝试**，不是整个重试循环。
                 #   包住整个循环的话，重试过的那次会记成「一次很慢的注入」，
@@ -496,6 +516,7 @@ class DeviceBridge:
                 else:
                     self._stats.attempt_ms.append((time.perf_counter() - t0) * 1000.0)
                     self._status.injected += 1
+                    self._status.error = None
                     # ★ 记住最后成功注入的位置 —— GUI 的绿圈就靠它。
                     #   只在**成功**时更新：失败的那次坐标设备根本没收到，
                     #   记下来会让绿圈指到一个手机上不存在的位置。
@@ -532,6 +553,8 @@ class DeviceBridge:
             # 如实置空 —— 让 GUI 把绿圈退回「由用户起笔」，好过指着一个假位置。
             self._status.lat = None
             self._status.lon = None
+            self._needs_clear = False
+            self._status.error = None
             log.info("已清除虚拟定位")
             return True
         except Exception as exc:
@@ -546,7 +569,12 @@ class DeviceBridge:
 
         先清位置再关连接 —— 顺序反了的话，通道已经关了就没法再发 ``clear``。
         """
-        await self.clear()
+        # 状态查询不应清除其它工具的模拟位置，成功清理后也不重复发。
+        if self._needs_clear:
+            await self.clear()
+        await self._close_channels()
+
+    async def _close_channels(self) -> None:
         for obj, label in (
             (self._loc, "LocationSimulation"),
             (self._dvt, "DvtProvider"),
@@ -560,6 +588,12 @@ class DeviceBridge:
                 log.debug("关闭 %s 时报错（忽略）：%r", label, exc)
             log.debug("已关闭 %s", label)
         self._loc = self._dvt = self._rsd = None
+        if self._lockdown is not None:
+            try:
+                await self._lockdown.close()
+            except Exception as exc:
+                log.debug("关闭 lockdown 时报错：%r", exc)
+            self._lockdown = None
         self._tunnel_attempted = False
-        self._set_status(connected=False, tunnel_up=False,
-                         phase=Phase.DISCONNECTED)
+        self._set_status(connected=False, tunnel_up=False, ddi_mounted=False,
+                         phase=Phase.DISCONNECTED, lat=None, lon=None)

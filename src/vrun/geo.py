@@ -116,11 +116,8 @@ def bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 #   落点会偏出去几百米到两公里 —— 而且**一切看起来都正常**：
 #   不报错、不崩溃，只是位置不对。
 #
-#   ⚠️ 苹果地图（中国区）与 MapKit 的底图来自国内供应商，
-#      但 MapKit 内部对瓦片做了**纠偏**，
-#      ``MKMapView.convert(_:toCoordinateFrom:)`` 返回的仍是 **WGS-84**。
-#      所以**在 VRun 自己的地图上选点取坐标是安全的**，
-#      从高德/百度抄则必须先换算。
+#   GUI 的高德底图在 Swift 端完成坐标换算（F29）。route.set 传入的已经是
+#   WGS-84，侧车不要再次换算。CLI 只按用户声明的输入坐标系转换。
 
 #: 克拉索夫斯基椭球（GCJ-02/BD-09 用的基准）。
 _GCJ_A: float = 6378245.0

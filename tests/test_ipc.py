@@ -202,6 +202,8 @@ class FakeBridge:
             raise RuntimeError("假连接失败")
         return None
 
+    refresh = connect
+
     async def set_location(self, lat, lon, **kw):
         self.set_calls.append((lat, lon))
 
@@ -287,6 +289,21 @@ class TestDispatch:
         except ProtocolError as exc:
             assert exc.code != ERR_NOT_IMPLEMENTED, "device.cleanup 仍是占位实现"
 
+    @pytest.mark.parametrize("command", [CMD_DEVICE_STATUS, "device.cleanup"])
+    def test_slow_usb_tunnel(self, fake_device, monkeypatch, command) -> None:
+        """真机回落到用户态隧道实测需要 10.39 秒，启动和刷新都要等得及。"""
+        async def delayed_tunnel(aw, timeout):
+            if timeout < 10.39:
+                aw.close()
+                raise TimeoutError()
+            return await aw
+
+        monkeypatch.setattr(asyncio, "wait_for", delayed_tunnel)
+        result = asyncio.run(dispatch({"command": command}))
+        assert result["connected"]
+        if command == "device.cleanup":
+            assert result["cleared"] and fake_device.clear_calls == 1
+
     def test_device_status_reports_bridge_state(self, fake_device) -> None:
         """``device.status`` 回报的必须是**桥的真实状态**。
 
@@ -368,3 +385,94 @@ class TestServeSubprocess:
             proc.stdin.close()
             # 管道关闭后侧车应当自行退出，不留孤儿进程
             assert proc.wait(timeout=15) == 0
+
+
+
+@pytest.mark.parametrize("exit_mode", ["eof", "ctrl_c", "terminate", "cleanup", "settling"])
+async def test_live_pipe_stops_injection_before_clear(tmp_path, exit_mode):
+    """不发下一条命令也能收到 tick。关管道、信号和紧急清理都应先停再清。"""
+    import os
+    import signal
+
+    audit = tmp_path / "audit.txt"
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, str(Path(__file__).with_name("sidecar_stub.py")), str(audit),
+        "15" if exit_mode == "settling" else "0.01",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        env={**os.environ, "PYTHONPATH": str(SRC)},
+    )
+
+    async def command(name, **params):
+        proc.stdin.write(_roundtrip({"command": name, **params}).encode())
+        await proc.stdin.drain()
+
+    async def until(**fields):
+        async with asyncio.timeout(5):
+            while True:
+                line = await proc.stdout.readline()
+                assert line, "侧车提前结束"
+                ev = json.loads(line)
+                assert ev["event"] != "error", ev
+                if all(ev.get(k) == v for k, v in fields.items()):
+                    return ev
+
+    try:
+        await command("route.set", points=[[30, 104], [30.001, 104]])
+        await until(route_points=2)
+        await command("run.prepare", speed=12, noise="off", sample_rate=10)
+        await until(event="device", phase="prepared")
+        if exit_mode != "settling":
+            await until(event="progress", phase="prepared")
+            await command("run.start")
+            first = await until(event="tick")
+            assert (first["lat"], first["lon"]) == pytest.approx((30, 104))
+            await until(event="tick")
+        if exit_mode in ("ctrl_c", "terminate"):
+            proc.send_signal(signal.SIGINT if exit_mode == "ctrl_c" else signal.SIGTERM)
+            assert await asyncio.wait_for(proc.wait(), timeout=4) == 130
+        else:
+            if exit_mode in ("cleanup", "settling"):
+                await command("device.cleanup")
+                await until(event="device", connected=True, cleared=True)
+            proc.stdin.close()
+            assert await asyncio.wait_for(proc.wait(), timeout=4) == 0
+        events = audit.read_text().splitlines()
+        assert events[-2:] == ["clear", "close"]
+        assert events.count("clear") == 1
+        assert events[0] == "set 30.0 104.0"
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+async def test_invalid_coordinates_rejected_before_preparation(fake_device):
+    with pytest.raises(ProtocolError, match="纬度"):
+        await dispatch({"command": "route.set", "points": [[104, 30], [104, 31]]})
+    assert not fake_device.set_calls
+
+
+async def test_legacy_start_profile_and_failed_cleanup(fake_device):
+    import vrun.ipc as ipc
+
+    await dispatch({"command": "route.set", "points": [[30, 104], [30.1, 104]]})
+    session = ipc._SESSION
+    session.settle_s = 0
+    await dispatch({"command": "run.prepare"})
+    try:
+        await dispatch({"command": "run.start", "profile": {"v_bar": 17}, "noise": "off"})
+        assert session.profile.v_bar == 17
+        assert not session.profile.clamp_enabled
+        assert session.noise.level == "off"
+        await dispatch({"command": "run.stop"})
+
+        async def no_clear():
+            return False
+
+        fake_device.clear = no_clear
+        reply = await dispatch({"command": "device.cleanup"})
+        assert reply["cleared"] is False
+        assert session.phase == "failed"
+    finally:
+        if session.needs_cleanup:
+            await session.cleanup()

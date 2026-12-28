@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "1.0.2"
 
 from .geo import EARTH_RADIUS_M, ENUProjector, bearing, haversine
 from .noise import AR1, GPSNoise

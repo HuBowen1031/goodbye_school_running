@@ -42,10 +42,9 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
 from .engine import Sample, TrackEngine
-from .estimate import closed_form_eta
+from .estimate import closed_form_eta, profile_for_speed
 from .geo import ENUProjector, haversine
 from .noise import GPSNoise
-from .profile import SpeedProfile
 from .route import Route
 
 #: 校园 App 的判定门槛（works.md §6 M4 验收表）。**只作对照，不猜它的实现。**
@@ -273,7 +272,7 @@ def preview(
         轨迹**只模拟一次**，各窗口只是对同一批点做不同的滑动平均 ——
         所以加窗口几乎不要钱。
     """
-    profile = SpeedProfile(v_bar=speed_kmh)
+    profile = profile_for_speed(speed_kmh)
     noise = GPSNoise(level=noise_level, sample_rate=rate_hz, seed=seed)
     engine = TrackEngine(route, profile, noise, sample_rate=rate_hz)
     samples: List[Sample] = engine.simulate_offline()

@@ -1,0 +1,1288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>轨迹点拖拽编辑器</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#fafafa;
+    --panel:#ffffff;
+    --line:#e8eaed;
+    --line-soft:#f1f3f5;
+    --text:#14171e;
+    --muted:#6b7280;
+    --faint:#9aa1ab;
+    --primary:#3b82f6;
+    --primary-soft:rgba(59,130,246,.10);
+    --good:#10b981;
+    --good-soft:rgba(16,185,129,.10);
+    --warn:#f59e0b;
+    --bad:#f43f5e;
+    --bad-soft:rgba(244,63,94,.10);
+    --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+    --sans:'Outfit','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;
+    --r:14px;
+    --shadow:0 2px 8px rgba(0,0,0,.04);
+    --shadow-lg:0 6px 24px -6px rgba(0,0,0,.10);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--text);
+    font-family:var(--sans);font-size:14px;line-height:1.55;
+    -webkit-font-smoothing:antialiased;
+  }
+  button,input,select{font-family:inherit;font-size:inherit;color:inherit}
+  h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.01em}
+
+  /* ── 顶栏 ─────────────────────────────────────────── */
+  header{
+    display:flex;align-items:center;gap:16px;flex-wrap:wrap;
+    padding:12px 20px;background:var(--panel);
+    border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20;
+  }
+  .brand{display:flex;align-items:center;gap:10px;min-width:0}
+  .brand svg{color:var(--primary);flex:none}
+  .brand h1{font-size:16px;white-space:nowrap}
+  .brand .file{
+    font-family:var(--mono);font-size:12px;color:var(--muted);
+    background:var(--line-soft);padding:2px 8px;border-radius:999px;
+  }
+  .head-meta{
+    display:flex;gap:18px;align-items:center;margin-left:auto;flex-wrap:wrap;
+  }
+  .head-meta .kv{font-size:12px;color:var(--muted);white-space:nowrap}
+  .head-meta .kv b{font-family:var(--mono);color:var(--text);font-weight:500;margin-left:5px}
+  .badge{
+    display:inline-flex;align-items:center;gap:6px;font-size:12px;
+    padding:4px 10px;border-radius:999px;background:var(--line-soft);color:var(--muted);
+    white-space:nowrap;
+  }
+  .badge .dot{width:6px;height:6px;border-radius:50%;background:var(--faint)}
+  .badge.dirty{background:var(--bad-soft);color:#be123c}
+  .badge.dirty .dot{background:var(--bad)}
+
+  /* ── 布局 ─────────────────────────────────────────── */
+  main{
+    display:grid;grid-template-columns:minmax(0,1fr) 336px;
+    gap:16px;padding:16px 20px 28px;align-items:start;
+    max-width:1720px;margin:0 auto;
+  }
+  @media (max-width:1080px){ main{grid-template-columns:minmax(0,1fr)} }
+
+  .card{
+    background:var(--panel);border:1px solid var(--line);
+    border-radius:var(--r);box-shadow:var(--shadow);
+  }
+  .card-hd{
+    display:flex;align-items:center;gap:8px;
+    padding:11px 14px;border-bottom:1px solid var(--line);
+  }
+  .card-hd h2{font-size:13px;letter-spacing:.02em}
+  .card-hd .hint{margin-left:auto;font-size:11px;color:var(--faint);font-family:var(--mono)}
+  .card-bd{padding:14px}
+
+  /* ── 工具条 ───────────────────────────────────────── */
+  .toolbar{
+    display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+    padding:9px 12px;margin-bottom:12px;
+  }
+  .tgroup{display:flex;align-items:center;gap:6px}
+  .tgroup + .tgroup{padding-left:10px;margin-left:2px;border-left:1px solid var(--line)}
+  .tlabel{font-size:11px;color:var(--muted);white-space:nowrap}
+  .tsep{width:1px;align-self:stretch;background:var(--line)}
+
+  .btn{
+    display:inline-flex;align-items:center;gap:6px;
+    height:30px;padding:0 10px;border-radius:8px;
+    border:1px solid var(--line);background:#fff;cursor:pointer;
+    font-size:12.5px;color:var(--text);white-space:nowrap;
+    transition:background .15s,border-color .15s,transform .1s;
+  }
+  .btn:hover{background:var(--line-soft);border-color:#d8dbe0}
+  .btn:active{transform:translateY(1px)}
+  .btn svg{color:var(--muted);flex:none}
+  .btn.icon{width:30px;padding:0;justify-content:center}
+  .btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+  .btn.primary:hover{background:#2f74e0;border-color:#2f74e0}
+  .btn.primary svg{color:#fff}
+  .btn:disabled{opacity:.4;cursor:not-allowed}
+  .btn.sm{height:26px;font-size:12px;padding:0 8px}
+
+  .toggle{
+    display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;
+    border-radius:8px;border:1px solid transparent;background:transparent;
+    cursor:pointer;font-size:12.5px;color:var(--muted);user-select:none;
+  }
+  .toggle:hover{background:var(--line-soft)}
+  .toggle .box{
+    width:13px;height:13px;border-radius:4px;border:1.5px solid #c9ced6;
+    display:grid;place-items:center;flex:none;
+  }
+  .toggle.on{color:var(--text)}
+  .toggle.on .box{background:var(--primary);border-color:var(--primary)}
+  /* ✓ 默认**藏起来**（未勾选时只看到一个空框），勾上才显形。
+     这两行的顺序不能反 —— 早先写成 `.on ... {opacity:0}`，
+     结果是「未勾选显示灰勾、勾选反而看不见」，两个状态正好互换。 */
+  .toggle .box svg{color:#fff;opacity:0}
+  .toggle.on .box svg{opacity:1}
+
+  input[type=range]{
+    -webkit-appearance:none;appearance:none;height:4px;border-radius:2px;
+    background:var(--line);outline:none;cursor:pointer;width:104px;
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;width:13px;height:13px;border-radius:50%;
+    background:#fff;border:2px solid var(--primary);cursor:pointer;
+    box-shadow:0 1px 3px rgba(0,0,0,.18);
+  }
+  .mult{
+    font-family:var(--mono);font-size:12px;color:var(--primary);
+    min-width:46px;text-align:right;font-weight:500;
+  }
+
+  /* ── 画布 ─────────────────────────────────────────── */
+  .canvas-wrap{
+    position:relative;height:min(58vh,560px);min-height:340px;
+    border-radius:12px;overflow:hidden;background:#fcfcfe;
+    border:1px solid var(--line);
+  }
+  canvas{display:block;width:100%;height:100%;touch-action:none}
+  #map{cursor:crosshair}
+  #map.grabbing{cursor:grabbing}
+  .hud{
+    position:absolute;left:10px;bottom:10px;display:flex;gap:6px;flex-wrap:wrap;
+    pointer-events:none;
+  }
+  .hud .chip{
+    font-family:var(--mono);font-size:11px;color:var(--muted);
+    background:rgba(255,255,255,.92);border:1px solid var(--line);
+    padding:3px 8px;border-radius:7px;backdrop-filter:blur(6px);
+  }
+  .hud .chip b{color:var(--text);font-weight:500}
+  .hud .chip.hot{color:#be123c;background:rgba(255,241,242,.95);border-color:#fecdd3}
+  .tip{
+    position:absolute;pointer-events:none;z-index:5;display:none;
+    background:rgba(20,23,30,.94);color:#fff;font-family:var(--mono);font-size:11px;
+    padding:6px 9px;border-radius:8px;white-space:pre;line-height:1.5;
+    box-shadow:var(--shadow-lg);
+  }
+  .north{
+    position:absolute;right:12px;top:10px;pointer-events:none;
+    display:flex;flex-direction:column;align-items:center;gap:2px;
+    font-size:10px;color:var(--faint);font-family:var(--mono);
+  }
+  .north svg{color:#9aa1ab}
+
+  /* ── 时序条 ───────────────────────────────────────── */
+  .strip-wrap{margin-top:12px;height:132px;position:relative;
+    border:1px solid var(--line);border-radius:12px;background:#fcfcfe;overflow:hidden}
+  .legend{
+    display:flex;gap:14px;align-items:center;padding:7px 12px 0;font-size:11px;color:var(--muted);
+  }
+  .legend span{display:inline-flex;align-items:center;gap:5px}
+  .legend i{width:14px;height:2px;border-radius:2px;display:inline-block}
+
+  /* ── 侧栏 ─────────────────────────────────────────── */
+  .side{display:flex;flex-direction:column;gap:12px;position:sticky;top:74px}
+  @media (max-width:1080px){ .side{position:static} }
+  .kv{display:grid;grid-template-columns:86px 1fr;gap:0 12px;margin:0;font-size:12.5px}
+  .kv dt{color:var(--muted);padding:5px 0;border-bottom:1px dashed var(--line)}
+  .kv dd{margin:0;padding:5px 0;border-bottom:1px dashed var(--line);
+    font-family:var(--mono);font-size:12px;word-break:break-all}
+  .kv dd.txt{font-family:var(--sans);font-size:12.5px}
+  .kv .none{color:var(--faint);font-family:var(--sans)}
+  .kv .good{color:#047857}.kv .bad{color:#be123c}.kv .warn{color:#b45309}
+
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .stat{
+    background:var(--line-soft);border-radius:10px;padding:9px 11px;
+  }
+  .stat .k{font-size:11px;color:var(--muted);margin-bottom:2px}
+  .stat .v{font-family:var(--mono);font-size:15px;font-weight:500;letter-spacing:-.02em}
+  .stat .v small{font-size:10.5px;color:var(--faint);font-weight:400;margin-left:2px}
+  .stat.hl{background:var(--primary-soft)}
+  .stat.hl .v{color:#1d4ed8}
+
+  .note{
+    font-size:11.5px;color:var(--muted);line-height:1.6;
+    padding:9px 11px;background:var(--line-soft);border-radius:9px;margin-top:10px;
+  }
+  .note code{font-family:var(--mono);font-size:11px;color:#be123c}
+  .row{display:flex;gap:8px;flex-wrap:wrap}
+  .row .btn{flex:1;justify-content:center}
+
+  .ref-line{display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:9px}
+  .ref-line .swatch{width:18px;height:0;border-top:2px dashed var(--good);flex:none}
+  .ref-line .txt{color:var(--muted)}
+
+  .drop{
+    border:1.5px dashed var(--line);border-radius:10px;padding:10px;text-align:center;
+    font-size:11.5px;color:var(--faint);margin-top:10px;
+  }
+  .drop b{display:block;color:var(--muted);font-weight:500;margin-bottom:2px;font-size:12.5px}
+  .foot{font-size:11px;color:var(--faint);margin-top:8px;line-height:1.6}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2v20M2 12h20"/><circle cx="12" cy="12" r="3"/>
+    </svg>
+    <h1>轨迹点拖拽编辑器</h1>
+    <span class="file" id="fileName">—</span>
+  </div>
+  <div class="head-meta">
+    <span class="kv">采样点<b id="mCount">—</b></span>
+    <span class="kv">里程<b id="mDist">—</b></span>
+    <span class="kv">时长<b id="mDur">—</b></span>
+    <span class="badge" id="dirtyBadge"><span class="dot"></span><span id="dirtyText">未修改</span></span>
+  </div>
+</header>
+
+<main>
+  <!-- ═══ 舞台 ═══ -->
+  <section>
+    <div class="card">
+      <div class="card-hd">
+        <h2>轨迹视图</h2>
+        <span class="hint" id="viewHint">滚轮缩放 · 空白处拖动平移 · 点住数据点即可拖拽</span>
+      </div>
+      <div class="card-bd" style="padding:12px">
+        <!-- 工具条 -->
+        <div class="toolbar" style="margin-bottom:10px;padding:0;border:none">
+          <div class="tgroup">
+            <button class="btn icon" id="zoomOut" title="缩小 (−)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+            </button>
+            <button class="btn icon" id="zoomIn" title="放大 (+)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <button class="btn" id="zoomFit" title="适应窗口 (F)">适应窗口</button>
+            <button class="btn" id="zoomSel" title="定位到选中点" disabled>定位选中</button>
+          </div>
+          <div class="tgroup">
+            <span class="tlabel">偏移向量放大</span>
+            <input type="range" id="exag" min="1" max="50" step="1" value="1">
+            <span class="mult" id="exagVal">×1</span>
+          </div>
+          <div class="tgroup">
+            <button class="toggle on" id="tgRef"><span class="box"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>参考路径</button>
+            <button class="toggle on" id="tgVec"><span class="box"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>残差向量</button>
+            <button class="toggle on" id="tgTrack"><span class="box"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>轨迹线</button>
+            <button class="toggle on" id="tgGrid"><span class="box"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>网格</button>
+          </div>
+        </div>
+
+        <div class="canvas-wrap">
+          <canvas id="map"></canvas>
+          <div class="tip" id="tip"></div>
+          <div class="north">
+            <svg width="14" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22V2M6 8l6-6 6 6"/></svg>
+            <span>N</span>
+          </div>
+          <div class="hud">
+            <span class="chip" id="hudScale">—</span>
+            <span class="chip" id="hudPos">—</span>
+            <span class="chip" id="hudZoom">—</span>
+            <span class="chip" id="hudExag">—</span>
+          </div>
+        </div>
+
+        <div class="legend">
+          <span><i style="background:#10b981"></i>理想路径（参考）</span>
+          <span><i style="background:#9aa1ab"></i>噪声残差向量</span>
+          <span><i style="background:#f43f5e"></i>手动改动向量</span>
+          <span style="margin-left:auto;color:#9aa1ab">纵轴 = 米 · 横轴 = 时间</span>
+        </div>
+        <div class="strip-wrap">
+          <canvas id="strip"></canvas>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 侧栏 ═══ -->
+  <aside class="side">
+    <div class="card">
+      <div class="card-hd">
+        <h2>选中点</h2>
+        <span class="hint" id="selIdx">未选中</span>
+      </div>
+      <div class="card-bd">
+        <dl class="kv" id="selKv">
+          <dt>序号</dt><dd class="none">点击画布上的点</dd>
+        </dl>
+        <div class="row" style="margin-top:11px">
+          <button class="btn sm" id="nudgeAlign" disabled>对齐到理想路径</button>
+          <button class="btn sm" id="nudgeReset" disabled>还原此点</button>
+        </div>
+        <div class="note">
+          拖拽后按 <code>方向键</code> 微调 0.1 m，<code>Shift+方向键</code> 1 m，<code>⌘/Ctrl+方向键</code> 0.01 m。
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>偏移统计</h2></div>
+      <div class="card-bd">
+        <div class="stats">
+          <div class="stat"><div class="k">已改动点</div><div class="v" id="sEdited">0<small>个</small></div></div>
+          <div class="stat"><div class="k">最大改动</div><div class="v" id="sMax">0.00<small>m</small></div></div>
+          <div class="stat"><div class="k">平均改动</div><div class="v" id="sAvg">0.00<small>m</small></div></div>
+          <div class="stat hl"><div class="k">残差 RMS</div><div class="v" id="sRms">—</div></div>
+        </div>
+        <div class="note" id="rmsNote">残差 = 实际点相对理想路径的距离。原始值代表 GPS 噪声水平。</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>参考路径</h2></div>
+      <div class="card-bd">
+        <div class="ref-line">
+          <span class="swatch"></span>
+          <span class="txt" id="refInfo">—</span>
+        </div>
+        <dl class="kv" id="refKv"></dl>
+        <div class="drop" id="dropZone">
+          <b>换一份数据？</b>
+          选择 CSV 日志，或同时载入路线 JSON 以重建理想路径
+          <div class="row" style="margin-top:8px;justify-content:center">
+            <button class="btn sm" id="loadCsv">载入 CSV</button>
+            <button class="btn sm" id="loadRoute">载入路线 JSON</button>
+          </div>
+          <input type="file" id="fileCsv" accept=".csv,text/csv" hidden>
+          <input type="file" id="fileRoute" accept=".json,application/json" hidden>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>导出</h2></div>
+      <div class="card-bd">
+        <button class="toggle" id="tgRecalc" style="padding:0;height:auto;margin-bottom:9px">
+          <span class="box"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+          按新位置重算 v_actual
+        </button>
+        <div class="row">
+          <button class="btn primary" id="exportBtn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg>
+            导出 CSV
+          </button>
+          <button class="btn" id="copyBtn">复制</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn" id="undoBtn" disabled>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M3.5 13a9 9 0 1 0 2.1-6.4L3 9"/></svg>
+            撤销
+          </button>
+          <button class="btn" id="redoBtn" disabled>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7v6h-6"/><path d="M20.5 13a9 9 0 1 1-2.1-6.4L21 9"/></svg>
+            重做
+          </button>
+          <button class="btn" id="resetBtn" disabled>全部还原</button>
+        </div>
+        <div class="foot" id="exportHint">导出为 <b>s2_edited.csv</b>，列与原文件完全一致，仅 lat/lon 被改写。原始文件不会被修改。</div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<script>
+const PAYLOAD = __PAYLOAD__;
+</script>
+<script>
+(() => {
+'use strict';
+
+/* ══════════════════════════════════════════════════════════
+   0. 数据
+   ══════════════════════════════════════════════════════════ */
+const M = PAYLOAD.meta;
+let pts = PAYLOAD.points.map(p => ({
+  t:p.t, lat:p.lat, lon:p.lon, s:p.s, vt:p.vt, va:p.va,
+  e:p.e, n:p.n, ie:p.ie, ine:p.ine,
+  e0:p.e, n0:p.n, lat0:p.lat, lon0:p.lon, va0:p.va, edited:false
+}));
+let ref = PAYLOAD.reference ? {
+  polyline: PAYLOAD.reference.polyline,
+  source: PAYLOAD.reference.source,
+  scale: PAYLOAD.reference.scale,
+  rms: PAYLOAD.reference.rms,
+  sigmaE: PAYLOAD.reference.sigmaE,
+  sigmaN: PAYLOAD.reference.sigmaN
+} : null;
+let fileName = M.name;
+let outName = fileName.replace(/\.csv$/i,'') + '_edited.csv';
+
+const mPerDegLat = M.mPerDegLat, mPerDegLon = M.mPerDegLon, O = M.origin;
+const enuToLatLon = (e,n) => [O.lat + n/mPerDegLat, O.lon + e/mPerDegLon];
+
+/* ══════════════════════════════════════════════════════════
+   1. 状态
+   ══════════════════════════════════════════════════════════ */
+const view = {cx:0, cy:0, scale:1};
+let sel = -1, hover = -1;
+let drag = null, pan = null, panning = false;
+/* 视图是否处于「适应窗口」状态。窗口尺寸变了要不要重新适配，取决于这个：
+   手动缩放过的用户希望保留自己的视角，不能被 resize 强行拽回去。 */
+let fitted = true;
+const opts = {exag:1, ref:true, vec:true, track:true, grid:true, recalc:false};
+const undoStack = [], redoStack = [];
+const R = Math.PI/180, ER = 6371008.8;
+
+const $ = id => document.getElementById(id);
+const fmt = (v,d=2) => (Math.round(v*10**d)/10**d).toFixed(d);
+const esc = s => String(s);
+
+function haversine(lat1,lon1,lat2,lon2){
+  const p1=lat1*R, p2=lat2*R;
+  const dp=p2-p1, dl=(lon2-lon1)*R;
+  const a=Math.sin(dp/2)**2+Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2;
+  return 2*ER*Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
+const dist2 = (a,b) => Math.hypot(a.e-b.e, a.n-b.n);
+const bearingOf = (dx,dy) => (Math.atan2(dx,dy)/R+360)%360;
+
+/* ══════════════════════════════════════════════════════════
+   2. 画布
+   ══════════════════════════════════════════════════════════ */
+const cvs = $('map'), ctx = cvs.getContext('2d');
+const strip = $('strip'), sctx = strip.getContext('2d');
+let W=0, H=0, SW=0, SH=0;
+
+function sizeCanvas(){
+  const r = cvs.getBoundingClientRect();
+  W = r.width; H = r.height;
+  const dpr = window.devicePixelRatio || 1;
+  cvs.width = Math.round(W*dpr); cvs.height = Math.round(H*dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const s = strip.getBoundingClientRect();
+  SW = s.width; SH = s.height;
+  strip.width = Math.round(SW*dpr); strip.height = Math.round(SH*dpr);
+  sctx.setTransform(dpr,0,0,dpr,0,0);
+}
+
+const w2s = (e,n) => [(e-view.cx)*view.scale + W/2, H/2 - (n-view.cy)*view.scale];
+const s2w = (px,py) => [(px-W/2)/view.scale + view.cx, view.cy - (py-H/2)/view.scale];
+
+function dataBounds(){
+  let e0=Infinity,e1=-Infinity,n0=Infinity,n1=-Infinity;
+  for(const p of pts){
+    if(p.e<e0)e0=p.e; if(p.e>e1)e1=p.e;
+    if(p.n<n0)n0=p.n; if(p.n>n1)n1=p.n;
+  }
+  if(ref) for(const q of ref.polyline){
+    if(q[0]<e0)e0=q[0]; if(q[0]>e1)e1=q[0];
+    if(q[1]<n0)n0=q[1]; if(q[1]>n1)n1=q[1];
+  }
+  if(!isFinite(e0)){ e0=-1;e1=1;n0=-1;n1=1; }
+  return {e0,e1,n0,n1};
+}
+
+function fitView(){
+  const b = dataBounds();
+  view.cx = (b.e0+b.e1)/2; view.cy = (b.n0+b.n1)/2;
+  const we = Math.max(b.e1-b.e0, 1), wn = Math.max(b.n1-b.n0, 1);
+  view.scale = Math.min(W/we, H/wn) * 0.86;
+  fitted = true;
+  draw();
+}
+
+function zoomAt(px,py,factor){
+  const [e0,n0] = s2w(px,py);
+  view.scale = Math.max(0.02, Math.min(4000, view.scale*factor));
+  const [e1,n1] = s2w(px,py);
+  view.cx += e0-e1; view.cy += n0-n1;
+  fitted = false;
+  draw();
+}
+
+function niceStep(target){
+  const steps=[0.1,0.2,0.5,1,2,5,10,20,50,100,200,500,1000,2000,5000,10000];
+  for(const s of steps) if(s>=target) return s;
+  return 20000;
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle = '#fcfcfe'; ctx.fillRect(0,0,W,H);
+  if(opts.grid) drawGrid();
+  if(opts.ref && ref) drawReference();
+  if(opts.vec && ref) drawResidualVectors();
+  if(opts.track) drawTrack();
+  drawEditedVectors();
+  drawPoints();
+  drawScaleBar();
+  updateHud();
+}
+
+function drawGrid(){
+  const step = niceStep(78/view.scale);
+  const [wx0,wy1] = s2w(0,0), [wx1,wy0] = s2w(W,H);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(20,23,30,.055)'; ctx.lineWidth = 1;
+  ctx.font = '10px ' + getComputedStyle(document.body).fontFamily;
+  ctx.fillStyle = '#b3b9c2';
+  const e0 = Math.floor(wx0/step)*step, e1 = Math.ceil(wx1/step)*step;
+  for(let e=e0; e<=e1; e+=step){
+    const [x] = w2s(e,0);
+    ctx.beginPath(); ctx.moveTo(Math.round(x)+.5,0); ctx.lineTo(Math.round(x)+.5,H); ctx.stroke();
+    ctx.textAlign='center'; ctx.textBaseline='bottom';
+    ctx.fillText(String(Math.round(e)), x, H-3);
+  }
+  const n0 = Math.floor(wy0/step)*step, n1 = Math.ceil(wy1/step)*step;
+  for(let n=n0; n<=n1; n+=step){
+    const [,y] = w2s(0,n);
+    ctx.beginPath(); ctx.moveTo(0,Math.round(y)+.5); ctx.lineTo(W,Math.round(y)+.5); ctx.stroke();
+    ctx.textAlign='left'; ctx.textBaseline='middle';
+    ctx.fillText(String(Math.round(n)), 4, y);
+  }
+  ctx.restore();
+}
+
+function drawReference(){
+  if(!ref) return;
+  ctx.save();
+  // ⚠️ 理想路径要画得比实际轨迹**粗**。
+  //   噪声只有几米，轨迹总宽 800 m —— 两条线画一样粗时是同一条线，
+  //   参考路径会被完全盖住，用户看不到「实际轨迹在理想路径周围抖动」这件事。
+  //   粗一点 + 淡一点 → 变成理想路径周围的一圈绿边，抖动立刻可见。
+  ctx.strokeStyle = 'rgba(16,185,129,.50)'; ctx.lineWidth = 3.4;
+  ctx.setLineDash([7,6]); ctx.lineJoin='round';
+  ctx.beginPath();
+  ref.polyline.forEach((q,i)=>{ const [x,y]=w2s(q[0],q[1]); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* 残差向量：理想位置 → 实际位置（= GPS 噪声；编辑后即为「你改过之后」的残差） */
+function drawResidualVectors(){
+  ctx.save();
+  ctx.strokeStyle = 'rgba(154,161,171,.55)'; ctx.lineWidth = 1;
+  const K = opts.exag;
+  for(const p of pts){
+    if(p.ie===null) continue;
+    const [x1,y1] = w2s(p.ie, p.ine);
+    const [x2,y2] = w2s(p.ie + (p.e-p.ie)*K, p.ine + (p.n-p.ine)*K);
+    if(Math.hypot(x2-x1,y2-y1) < .6) continue;
+    ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/* 手动改动向量：原始位置 → 当前位置 */
+function drawEditedVectors(){
+  const K = opts.exag;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(244,63,94,.85)'; ctx.lineWidth = 1.6;
+  for(const p of pts){
+    if(!p.edited) continue;
+    const [x1,y1] = w2s(p.e0, p.n0);
+    const [x2,y2] = w2s(p.e0 + (p.e-p.e0)*K, p.n0 + (p.n-p.n0)*K);
+    ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x1,y1,2.6,0,7); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawTrack(){
+  ctx.save();
+  ctx.strokeStyle = 'rgba(59,130,246,.92)'; ctx.lineWidth = 1.2; ctx.lineJoin='round';
+  ctx.beginPath();
+  pts.forEach((p,i)=>{ const [x,y]=w2s(p.e,p.n); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPoints(){
+  const r = Math.max(1.6, Math.min(5, view.scale*1.1));
+  ctx.save();
+  for(const p of pts){
+    const [x,y] = w2s(p.e,p.n);
+    const isSel = pts[sel] === p;
+    if(p.edited){
+      ctx.beginPath(); ctx.arc(x,y,r+1.3,0,7);
+      ctx.fillStyle = '#f43f5e'; ctx.fill();
+    }else{
+      ctx.beginPath(); ctx.arc(x,y,r,0,7);
+      ctx.fillStyle = isSel ? '#3b82f6' : 'rgba(59,130,246,.55)';
+      ctx.fill();
+    }
+  }
+  if(sel>=0 && pts[sel]){
+    const p = pts[sel], [x,y] = w2s(p.e,p.n);
+    ctx.beginPath(); ctx.arc(x,y,r+6,0,7);
+    ctx.strokeStyle = '#3b82f6'; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x-13,y); ctx.lineTo(x-6,y);
+    ctx.moveTo(x+6,y); ctx.lineTo(x+13,y);
+    ctx.moveTo(x,y-13); ctx.lineTo(x,y-6);
+    ctx.moveTo(x,y+6); ctx.lineTo(x,y+13);
+    ctx.stroke();
+    const txt = `#${sel}  ${fmt(Math.hypot(p.e-p.e0,p.n-p.n0))} m`;
+    ctx.font = '11px ' + getComputedStyle(document.body).fontFamily;
+    const tw = ctx.measureText(txt).width;
+    let bx = x+12, by = y-26;
+    if(bx+tw+12 > W) bx = x-12-tw-12;
+    if(by < 4) by = y+16;
+    ctx.fillStyle = 'rgba(20,23,30,.9)';
+    ctx.beginPath(); ctx.roundRect(bx,by,tw+12,20,6); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.textAlign='left'; ctx.textBaseline='middle';
+    ctx.fillText(txt, bx+6, by+10.5);
+  }
+  if(hover>=0 && hover!==sel && pts[hover]){
+    const [x,y] = w2s(pts[hover].e, pts[hover].n);
+    ctx.beginPath(); ctx.arc(x,y,r+4,0,7);
+    ctx.strokeStyle='rgba(59,130,246,.6)'; ctx.lineWidth=1.2; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawScaleBar(){
+  const targetPx = 96;
+  const meters = niceStep(targetPx/view.scale);
+  const px = meters*view.scale;
+  const x0 = 14, y0 = H-18;
+  ctx.save();
+  ctx.strokeStyle = '#8b929c'; ctx.lineWidth = 1.4; ctx.lineCap='butt';
+  ctx.beginPath();
+  ctx.moveTo(x0,y0-4); ctx.lineTo(x0,y0); ctx.lineTo(x0+px,y0); ctx.lineTo(x0+px,y0-4);
+  ctx.stroke();
+  ctx.fillStyle = '#6b7280';
+  ctx.font = '10px ' + getComputedStyle(document.body).fontFamily;
+  ctx.textAlign='left'; ctx.textBaseline='bottom';
+  ctx.fillText(meters>=1000 ? (meters/1000)+' km' : meters+' m', x0, y0-6);
+  ctx.restore();
+}
+
+function updateHud(){
+  $('hudScale').innerHTML = '比例尺 <b>' + (view.scale.toFixed(view.scale<1?2:1)) + ' px/m</b>';
+  const b = dataBounds();
+  $('hudPos').innerHTML = '范围 <b>' + Math.round(b.e1-b.e0) + '×' + Math.round(b.n1-b.n0) + ' m</b>';
+  $('hudZoom').innerHTML = '缩放 <b>' + (view.scale<1?view.scale.toFixed(2):Math.round(view.scale)) + '×</b>';
+  $('hudExag').innerHTML = '偏移向量 <b>×' + opts.exag + '</b>';
+  if(sel>=0 && pts[sel]){
+    const p = pts[sel];
+    $('hudPos').innerHTML = '选中 <b>#'+sel+' · '+fmt(p.lat,6)+', '+fmt(p.lon,6)+'</b>';
+  }
+}
+
+/* ══════════════════════════════════════════════════════════
+   3. 时序条
+   ══════════════════════════════════════════════════════════ */
+const stripPad = {l:34, r:10, t:10, b:16};
+function drawStrip(){
+  sctx.clearRect(0,0,SW,SH);
+  sctx.fillStyle='#fcfcfe'; sctx.fillRect(0,0,SW,SH);
+  if(!pts.length) return;
+  const x0=stripPad.l, x1=SW-stripPad.r, y0=stripPad.t, y1=SH-stripPad.b;
+  const t0=pts[0].t, t1=pts[pts.length-1].t || 1;
+  const maxV = Math.max(1, ...pts.map(p=>Math.max(
+      p.ie===null?0:Math.hypot(p.e-p.ie,p.n-p.ine), Math.hypot(p.e-p.e0,p.n-p.n0))));
+  const top = Math.ceil(maxV/2)*2 || 2;
+  const X = t => x0 + (t-t0)/Math.max(1e-9,t1-t0)*(x1-x0);
+  const Y = v => y1 - v/top*(y1-y0);
+
+  // 网格 + 轴
+  sctx.strokeStyle='rgba(20,23,30,.06)'; sctx.lineWidth=1;
+  sctx.fillStyle='#b3b9c2';
+  sctx.font='10px ' + getComputedStyle(document.body).fontFamily;
+  sctx.textAlign='right'; sctx.textBaseline='middle';
+  for(let k=0;k<=4;k++){
+    const v = top*k/4, y=Y(v);
+    sctx.beginPath(); sctx.moveTo(x0,y+.5); sctx.lineTo(x1,y+.5); sctx.stroke();
+    sctx.fillText(v.toFixed(v<10?1:0), x0-5, y);
+  }
+  sctx.textAlign='center'; sctx.textBaseline='top';
+  for(let k=0;k<=5;k++){
+    const t = t0 + (t1-t0)*k/5, x=X(t);
+    sctx.fillText(Math.round(t)+'s', x, y1+3);
+  }
+
+  // 残差面积
+  if(ref){
+    sctx.beginPath(); sctx.moveTo(X(pts[0].t), y1);
+    for(const p of pts) sctx.lineTo(X(p.t), Y(Math.hypot(p.e-p.ie,p.n-p.ine)));
+    sctx.lineTo(X(pts[pts.length-1].t), y1); sctx.closePath();
+    sctx.fillStyle='rgba(16,185,129,.13)'; sctx.fill();
+    sctx.beginPath();
+    pts.forEach((p,i)=>{ const x=X(p.t), y=Y(Math.hypot(p.e-p.ie,p.n-p.ine)); i?sctx.lineTo(x,y):sctx.moveTo(x,y); });
+    sctx.strokeStyle='rgba(16,185,129,.75)'; sctx.lineWidth=1; sctx.stroke();
+  }
+  // 手动改动
+  sctx.beginPath();
+  let started=false;
+  for(const p of pts){
+    const d=Math.hypot(p.e-p.e0,p.n-p.n0);
+    if(d<=0) continue;
+    const x=X(p.t), y=Y(d);
+    if(!started){ sctx.moveTo(x,y); started=true; } else sctx.lineTo(x,y);
+  }
+  if(started){
+    sctx.strokeStyle='#f43f5e'; sctx.lineWidth=1.4; sctx.stroke();
+    for(const p of pts){
+      const d=Math.hypot(p.e-p.e0,p.n-p.n0);
+      if(d<=0) continue;
+      sctx.beginPath(); sctx.arc(X(p.t),Y(d),2,0,7); sctx.fillStyle='#f43f5e'; sctx.fill();
+    }
+  }
+  // 选中标记
+  if(sel>=0 && pts[sel]){
+    const x=X(pts[sel].t);
+    sctx.beginPath(); sctx.moveTo(x,y0); sctx.lineTo(x,y1);
+    sctx.strokeStyle='rgba(59,130,246,.55)'; sctx.lineWidth=1; sctx.stroke();
+  }
+}
+function stripNearest(px){
+  if(!pts.length) return -1;
+  const x0=stripPad.l, x1=SW-stripPad.r;
+  const t0=pts[0].t, t1=pts[pts.length-1].t||1;
+  const t = t0 + (px-x0)/Math.max(1e-9,x1-x0)*(t1-t0);
+  let best=0, bd=Infinity;
+  for(let i=0;i<pts.length;i++){ const d=Math.abs(pts[i].t-t); if(d<bd){bd=d;best=i;} }
+  return best;
+}
+
+/* ══════════════════════════════════════════════════════════
+   4. 交互：拖拽 / 平移 / 缩放
+   ══════════════════════════════════════════════════════════ */
+function pick(px,py){
+  let best=-1, bd=13;
+  for(let i=0;i<pts.length;i++){
+    const [x,y]=w2s(pts[i].e,pts[i].n);
+    const d=Math.hypot(x-px,y-py);
+    if(d<bd){bd=d;best=i;}
+  }
+  return best;
+}
+
+cvs.addEventListener('pointerdown', ev => {
+  try{ cvs.setPointerCapture(ev.pointerId); }catch(err){ /* 合成事件没有真实指针，忽略 */ }
+  const r = cvs.getBoundingClientRect();
+  const px = ev.clientX-r.left, py = ev.clientY-r.top;
+  const i = pick(px,py);
+  if(i>=0){
+    select(i);
+    pushUndo();
+    const [e,n] = s2w(px,py);
+    drag = {i, offE:pts[i].e-e, offN:pts[i].n-n};
+    cvs.classList.add('grabbing');
+  }else{
+    panning = true; pan = {x:ev.clientX, y:ev.clientY, cx:view.cx, cy:view.cy};
+  }
+});
+
+cvs.addEventListener('pointermove', ev => {
+  const r = cvs.getBoundingClientRect();
+  const px = ev.clientX-r.left, py = ev.clientY-r.top;
+  if(drag){
+    const [e,n] = s2w(px,py);
+    const p = pts[drag.i];
+    p.e = e + drag.offE; p.n = n + drag.offN;
+    markEdited(p);
+    draw(); drawStrip();
+    return;
+  }
+  if(panning){
+    const k = view.scale;
+    view.cx = pan.cx - (ev.clientX-pan.x)/k;
+    view.cy = pan.cy + (ev.clientY-pan.y)/k;
+    fitted = false;
+    draw(); return;
+  }
+  const i = pick(px,py);
+  if(i!==hover){ hover=i; draw(); }
+  showTip(i, px, py);
+});
+
+function endDrag(){
+  if(drag){
+    drag = null; cvs.classList.remove('grabbing');
+    refreshAll();
+  }
+  panning=false; pan=null;
+}
+cvs.addEventListener('pointerup', endDrag);
+cvs.addEventListener('pointercancel', endDrag);
+cvs.addEventListener('pointerleave', ()=>{ if(!drag){hover=-1; $('tip').style.display='none'; draw();} });
+
+cvs.addEventListener('wheel', ev => {
+  ev.preventDefault();
+  const r = cvs.getBoundingClientRect();
+  zoomAt(ev.clientX-r.left, ev.clientY-r.top, ev.deltaY<0?1.14:1/1.14);
+}, {passive:false});
+
+function showTip(i, px, py){
+  const tip = $('tip');
+  if(i<0){ tip.style.display='none'; return; }
+  const p = pts[i];
+  const d = Math.hypot(p.e-p.e0,p.n-p.n0);
+  let extra = '';
+  if(ref && p.ie!==null) extra = '\n残差 ' + fmt(Math.hypot(p.e-p.ie,p.n-p.ine)) + ' m';
+  tip.textContent = `#${i}  t=${p.t.toFixed(1)}s  s=${p.s.toFixed(1)}m`
+    + '\n' + p.lat.toFixed(7) + ', ' + p.lon.toFixed(7)
+    + '\n' + p.vt.toFixed(2) + '→' + p.va.toFixed(2) + ' km/h'
+    + (d>0 ? '\n已改动 ' + fmt(d) + ' m' : '') + extra;
+  tip.style.display='block';
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.min(px+14, W-w-6)+'px';
+  tip.style.top = Math.max(4, py-h-12)+'px';
+}
+
+strip.addEventListener('pointerdown', ev => {
+  const r = strip.getBoundingClientRect();
+  select(stripNearest(ev.clientX-r.left));
+});
+
+/* ══════════════════════════════════════════════════════════
+   5. 编辑
+   ══════════════════════════════════════════════════════════ */
+function markEdited(p){
+  if(Math.hypot(p.e-p.e0, p.n-p.n0) < 1e-9){
+    p.edited = false;
+  }else{
+    p.edited = true;
+    const [la,lo] = enuToLatLon(p.e,p.n);
+    p.lat = la; p.lon = lo;
+  }
+}
+
+function pushUndo(){
+  undoStack.push(pts.map(p=>({e:p.e,n:p.n,lat:p.lat,lon:p.lon,va:p.va,edited:p.edited})));
+  if(undoStack.length>120) undoStack.shift();
+  redoStack.length = 0;
+}
+function applyState(st){
+  st.forEach((s,i)=>{
+    const p=pts[i];
+    p.e=s.e; p.n=s.n; p.lat=s.lat; p.lon=s.lon; p.va=s.va; p.edited=s.edited;
+  });
+}
+function undo(){
+  if(!undoStack.length) return;
+  redoStack.push(pts.map(p=>({e:p.e,n:p.n,lat:p.lat,lon:p.lon,va:p.va,edited:p.edited})));
+  applyState(undoStack.pop());
+  refreshAll();
+}
+function redo(){
+  if(!redoStack.length) return;
+  undoStack.push(pts.map(p=>({e:p.e,n:p.n,lat:p.lat,lon:p.lon,va:p.va,edited:p.edited})));
+  applyState(redoStack.pop());
+  refreshAll();
+}
+function resetAll(){
+  if(!pts.some(p=>p.edited)) return;
+  pushUndo();
+  for(const p of pts){
+    p.e=p.e0; p.n=p.n0; p.lat=p.lat0; p.lon=p.lon0; p.va=p.va0; p.edited=false;
+  }
+  refreshAll();
+}
+function nudge(dE,dN){
+  if(sel<0) return;
+  const p=pts[sel];
+  pushUndo();
+  p.e+=dE; p.n+=dN;
+  markEdited(p);
+  refreshAll();
+}
+function alignToReference(){
+  if(sel<0 || !ref) return;
+  const p=pts[sel];
+  if(p.ie===null) return;
+  pushUndo();
+  p.e=p.ie; p.n=p.ine;
+  markEdited(p);
+  refreshAll();
+}
+
+function select(i){
+  sel = i;
+  updateSelPanel();
+  draw(); drawStrip();
+}
+
+function recomputeActual(){
+  for(let i=1;i<pts.length;i++){
+    const a=pts[i-1], b=pts[i];
+    const dt = b.t-a.t;
+    const d = haversine(a.lat,a.lon,b.lat,b.lon);
+    b.va = dt>0 ? (d/dt)*3.6 : b.vt;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════
+   6. 面板
+   ══════════════════════════════════════════════════════════ */
+function updateSelPanel(){
+  const kv = $('selKv');
+  if(sel<0 || !pts[sel]){
+    kv.innerHTML = '<dt>序号</dt><dd class="none">点击画布上的点</dd>';
+    $('selIdx').textContent='未选中';
+    $('nudgeAlign').disabled = true; $('nudgeReset').disabled = true;
+    return;
+  }
+  const p = pts[sel];
+  const dE = p.e-p.e0, dN = p.n-p.n0, d = Math.hypot(dE,dN);
+  const res = p.ie===null ? null : Math.hypot(p.e-p.ie, p.n-p.ine);
+  const res0 = p.ie===null ? null : Math.hypot(p.e0-p.ie, p.n0-p.ine);
+  const brg = d>1e-9 ? bearingOf(dE,dN).toFixed(0)+'°' : '—';
+  const rows = [
+    ['序号', '#'+sel+' / '+(pts.length-1)],
+    ['时间', p.t.toFixed(1)+' s'],
+    ['里程', p.s.toFixed(1)+' m'],
+    ['速度', p.vt.toFixed(2)+' → '+p.va.toFixed(2)+' km/h'],
+    ['当前位置', p.lat.toFixed(7)+', '+p.lon.toFixed(7)],
+  ];
+  if(p.edited){
+    rows.push(['原始位置', p.lat0.toFixed(7)+', '+p.lon0.toFixed(7)]);
+    rows.push(['手动改动', '<span class="bad">ΔE '+fmt(dE)+' m · ΔN '+fmt(dN)+' m</span>']);
+    rows.push(['改动量', '<span class="bad">'+fmt(d)+' m · 方位 '+brg+'</span>']);
+  }else{
+    rows.push(['手动改动', '<span class="none">未改动</span>']);
+  }
+  if(res!==null){
+    rows.push(['相对理想路径', (p.edited ? '<span class="good">'+fmt(res)+' m</span> <span style="color:#9aa1ab">← '+fmt(res0)+' m</span>' : fmt(res)+' m')]);
+  }
+  kv.innerHTML = rows.map(r=>`<dt>${r[0]}</dt><dd>${r[1]}</dd>`).join('');
+  $('selIdx').textContent = '#'+sel;
+  $('nudgeAlign').disabled = !(ref && p.ie!==null);
+  $('nudgeReset').disabled = !p.edited;
+}
+
+function updateStats(){
+  let cnt=0, sum=0, mx=0;
+  for(const p of pts){
+    const d=Math.hypot(p.e-p.e0,p.n-p.n0);
+    if(p.edited){ cnt++; sum+=d; if(d>mx)mx=d; }
+  }
+  $('sEdited').innerHTML = cnt+'<small>个</small>';
+  $('sMax').innerHTML = fmt(mx)+'<small>m</small>';
+  $('sAvg').innerHTML = fmt(cnt?sum/cnt:0)+'<small>m</small>';
+
+  const rms = residualRms();
+  $('sRms').innerHTML = (rms===null?'—':fmt(rms))+'<small>m</small>';
+  if(rms!==null && ref && ref.rms!==null){
+    const d = rms-ref.rms;
+    $('rmsNote').innerHTML = '残差 = 实际点相对理想路径的距离。原始 RMS <b>'+fmt(ref.rms)+' m</b>（≈ GPS 噪声水平），'
+      + '现在 <b>'+fmt(rms)+' m</b>，'
+      + (Math.abs(d)<0.005 ? '基本未变。' : (d<0 ? '<span class="good">下降了 '+fmt(-d)+' m —— 手动修正让轨迹更贴近理想路径</span>' : '<span class="bad">上升了 '+fmt(d)+' m —— 轨迹离理想路径更远了</span>'));
+  }
+}
+
+function residualRms(){
+  if(!ref) return null;
+  let s=0,c=0;
+  for(const p of pts){
+    if(p.ie===null) continue;
+    const d=p.e-p.ie, n=p.n-p.ine;
+    s+=d*d+n*n; c++;
+  }
+  return c? Math.sqrt(s/c) : null;
+}
+
+function updateRefPanel(){
+  const kv=$('refKv');
+  if(!ref){
+    $('refInfo').textContent='未载入参考路线';
+    kv.innerHTML='<dt>状态</dt><dd class="none">仅显示实际点与手动改动</dd>';
+    return;
+  }
+  $('refInfo').textContent = ref.source ? '来自 ' + ref.source : '已载入';
+  const rows=[
+    ['缩放系数', '×'+ref.scale.toFixed(4)],
+    ['拟合残差', fmt(ref.rms)+' m'],
+    ['噪声 σ(东)', fmt(ref.sigmaE)+' m'],
+    ['噪声 σ(北)', fmt(ref.sigmaN)+' m'],
+  ];
+  kv.innerHTML = rows.map(r=>`<dt>${r[0]}</dt><dd>${r[1]}</dd>`).join('');
+}
+
+function updateDirty(){
+  const n = pts.filter(p=>p.edited).length;
+  const b=$('dirtyBadge'), t=$('dirtyText');
+  if(n){ b.classList.add('dirty'); t.textContent='已改动 '+n+' 点'; }
+  else { b.classList.remove('dirty'); t.textContent='未修改'; }
+  $('undoBtn').disabled = !undoStack.length;
+  $('redoBtn').disabled = !redoStack.length;
+  $('resetBtn').disabled = !n;
+}
+
+function updateHead(){
+  document.title = '轨迹点拖拽编辑器 · ' + fileName;
+  $('fileName').textContent = fileName;
+  $('mCount').textContent = pts.length;
+  const last = pts[pts.length-1];
+  $('mDist').textContent = last ? (last.s/1000).toFixed(2)+' km' : '—';
+  $('mDur').textContent = last ? fmtDuration(last.t) : '—';
+  $('exportHint').innerHTML = '导出为 <b>'+esc(outName)+'</b>，列与原文件完全一致，仅 lat/lon 被改写。原始文件不会被修改。';
+}
+function fmtDuration(s){
+  const m=Math.floor(s/60), sec=Math.round(s%60);
+  return m+':'+String(sec).padStart(2,'0');
+}
+
+function refreshAll(){
+  if(opts.recalc) recomputeActual();
+  updateSelPanel(); updateStats(); updateDirty(); updateHead();
+  draw(); drawStrip();
+}
+
+/* ══════════════════════════════════════════════════════════
+   7. 导出
+   ══════════════════════════════════════════════════════════ */
+function buildCSV(){
+  const lines = ['t_s,lat,lon,s_m,v_target_kmh,v_actual_kmh'];
+  for(const p of pts){
+    lines.push([p.t.toFixed(3), p.lat.toFixed(7), p.lon.toFixed(7),
+                p.s.toFixed(2), p.vt.toFixed(3), p.va.toFixed(3)].join(','));
+  }
+  return lines.join('\n')+'\n';
+}
+function exportCSV(){
+  const blob = new Blob([buildCSV()], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = outName;
+  document.body.appendChild(a); a.click();
+  setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+async function copyCSV(){
+  const btn=$('copyBtn');
+  try{
+    await navigator.clipboard.writeText(buildCSV());
+    btn.textContent='已复制';
+  }catch(err){
+    const ta=document.createElement('textarea');
+    ta.value=buildCSV(); document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+    btn.textContent='已复制';
+  }
+  setTimeout(()=>btn.textContent='复制',1400);
+}
+
+/* ══════════════════════════════════════════════════════════
+   8. 载入其他数据
+   ══════════════════════════════════════════════════════════ */
+function parseCSV(text){
+  const rows = text.trim().split(/\r?\n/);
+  const head = rows[0].split(',').map(s=>s.trim());
+  const ix = n => head.indexOf(n);
+  const iT=ix('t_s'), iLat=ix('lat'), iLon=ix('lon'), iS=ix('s_m');
+  const iVT=ix('v_target_kmh'), iVA=ix('v_actual_kmh');
+  if(iLat<0||iLon<0) throw new Error('CSV 必须包含 lat / lon 列');
+  const out=[];
+  for(let i=1;i<rows.length;i++){
+    const c=rows[i].split(',');
+    if(!c[iLat] || !c[iLon]) continue;
+    const lat=parseFloat(c[iLat]), lon=parseFloat(c[iLon]);
+    if(!isFinite(lat)||!isFinite(lon)) continue;
+    const num = (idx, dflt) => {
+      if(idx<0) return dflt;
+      const v = parseFloat(c[idx]);
+      return isFinite(v) ? v : dflt;
+    };
+    out.push({
+      t: num(iT, i),
+      lat: lat,
+      lon: lon,
+      s: num(iS, 0),
+      vt: num(iVT, 0),
+      va: num(iVA, 0)
+    });
+  }
+  return out;
+}
+
+function reframe(newPts, origin){
+  for(const p of newPts){
+    p.e = (p.lon-origin.lon)*mPerDegLon;
+    p.n = (p.lat-origin.lat)*mPerDegLat;
+  }
+}
+
+function loadCSVFile(file){
+  const fr = new FileReader();
+  fr.onload = () => {
+    try{
+      const raw = parseCSV(fr.result);
+      if(raw.length<2) throw new Error('有效数据行不足');
+      const origin = {lat:raw[0].lat, lon:raw[0].lon};
+      reframe(raw, origin);
+      pts = raw.map(p=>({...p, ie:null, ine:null,
+        e0:p.e, n0:p.n, lat0:p.lat, lon0:p.lon, va0:p.va, edited:false}));
+      fileName = file.name;
+      outName = fileName.replace(/\.csv$/i,'')+'_edited.csv';
+      ref = null;
+      undoStack.length=0; redoStack.length=0;
+      updateRefPanel(); refreshAll(); fitView();
+    }catch(err){ alert('读取失败：'+err.message); }
+  };
+  fr.readAsText(file);
+}
+
+/* 路线 JSON → 理想路径（比例假设 + 最小二乘平移） */
+function fitReference(verts, samples){
+  const cum=[0];
+  for(let i=1;i<verts.length;i++){
+    const d=haversine(verts[i-1][0],verts[i-1][1],verts[i][0],verts[i][1]);
+    cum.push(cum[i-1]+d);
+  }
+  const L=cum[cum.length-1];
+  if(!(L>0)) return null;
+  const total = samples[samples.length-1].s || L;
+  const k0 = total/L;
+  const pointAt = s => {
+    s=Math.max(0,Math.min(L,s));
+    let lo=0, hi=cum.length-1;
+    while(lo<hi-1){ const mid=(lo+hi)>>1; if(cum[mid]<=s) lo=mid; else hi=mid; }
+    const seg=cum[hi]-cum[lo] || 1;
+    const t=(s-cum[lo])/seg;
+    return [verts[lo][0]+(verts[hi][0]-verts[lo][0])*t, verts[lo][1]+(verts[hi][1]-verts[lo][1])*t];
+  };
+  const org={lat:verts[0][0], lon:verts[0][1]};
+  const eN=(la,lo)=>[(lo-org.lon)*mPerDegLon, (la-org.lat)*mPerDegLat];
+  let best=null;
+  for(let step=0; step<=60; step++){
+    const k = k0*(0.985 + 0.03*step/60);
+    // ⚠️ 弧长缩放 k ⇒ 几何也缩放 k（漏掉它残差会差一个量级，且不报错）
+    const ideal = samples.map(p=>{ const q=eN(...pointAt(p.s/k)); return [q[0]*k, q[1]*k]; });
+    let sx=0, sy=0;
+    for(let i=0;i<samples.length;i++){
+      sx += (samples[i].e-ideal[i][0]); sy += (samples[i].n-ideal[i][1]);
+    }
+    const dx=sx/samples.length, dy=sy/samples.length;
+    let ss=0;
+    for(let i=0;i<samples.length;i++){
+      const a=samples[i].e-ideal[i][0]-dx, b=samples[i].n-ideal[i][1]-dy;
+      ss+=a*a+b*b;
+    }
+    const rms=Math.sqrt(ss/samples.length);
+    if(!best || rms<best.rms) best={k,dx,dy,rms,ideal};
+  }
+  return {k:best.k, dx:best.dx, dy:best.dy, rms:best.rms, pointAt, org};
+}
+
+function loadRouteFile(file){
+  const fr=new FileReader();
+  fr.onload=()=>{
+    try{
+      const j=JSON.parse(fr.result);
+      const verts = j.points || j;
+      if(!Array.isArray(verts) || verts.length<2) throw new Error('路线 JSON 需要 points 数组');
+      const fit = fitReference(verts, pts);
+      if(!fit) throw new Error('路线长度为零');
+      if(fit.rms>25){
+        if(!confirm('拟合残差 '+fit.rms.toFixed(1)+' m 偏大，可能不是这条轨迹对应的路线。仍要使用吗？')) return;
+      }
+      // ⚠️ verts 是 [lat, lon]，ENU 的 e 是**经度**方向、n 是**纬度**方向。
+      //   这里写反了的话参考线会转到天上，而且不报错 —— 只看图很难发现。
+      const poly = verts.map(v=>{
+        const e=(v[1]-fit.org.lon)*mPerDegLon*fit.k, n=(v[0]-fit.org.lat)*mPerDegLat*fit.k;
+        return [e+fit.dx, n+fit.dy];
+      });
+      let sE=0,sN=0;
+      for(const p of pts){
+        const [la,lo]=fit.pointAt(p.s/fit.k);
+        const e=(lo-fit.org.lon)*mPerDegLon*fit.k+fit.dx;
+        const n=(la-fit.org.lat)*mPerDegLat*fit.k+fit.dy;
+        p.ie=e; p.ine=n;
+      }
+      for(const p of pts){ sE+=(p.e-p.ie)**2; sN+=(p.n-p.ine)**2; }
+      const sdE=Math.sqrt(sE/pts.length), sdN=Math.sqrt(sN/pts.length);
+      ref={polyline:poly, source:file.name, scale:fit.k, rms:fit.rms, sigmaE:sdE, sigmaN:sdN};
+      updateRefPanel(); refreshAll();
+    }catch(err){ alert('读取失败：'+err.message); }
+  };
+  fr.readAsText(file);
+}
+
+/* ══════════════════════════════════════════════════════════
+   9. 事件绑定
+   ══════════════════════════════════════════════════════════ */
+$('zoomIn').onclick=()=>zoomAt(W/2,H/2,1.35);
+$('zoomOut').onclick=()=>zoomAt(W/2,H/2,1/1.35);
+$('zoomFit').onclick=fitView;
+$('zoomSel').onclick=()=>{
+  if(sel<0) return;
+  const p=pts[sel];
+  view.cx=p.e; view.cy=p.n;
+  view.scale=Math.max(view.scale, 6);
+  fitted=false;
+  draw();
+};
+$('exag').oninput=ev=>{ opts.exag=+ev.target.value; $('exagVal').textContent='×'+opts.exag; draw(); };
+[['tgRef','ref'],['tgVec','vec'],['tgTrack','track'],['tgGrid','grid']].forEach(([id,key])=>{
+  $(id).onclick=()=>{
+    opts[key]=!opts[key];
+    $(id).classList.toggle('on', opts[key]);
+    draw();
+  };
+});
+$('tgRecalc').onclick=()=>{
+  opts.recalc=!opts.recalc;
+  $('tgRecalc').classList.toggle('on', opts.recalc);
+  refreshAll();
+};
+$('nudgeAlign').onclick=alignToReference;
+$('nudgeReset').onclick=()=>{
+  if(sel<0) return;
+  const p=pts[sel];
+  pushUndo();
+  p.e=p.e0; p.n=p.n0; p.lat=p.lat0; p.lon=p.lon0; p.va=p.va0; p.edited=false;
+  refreshAll();
+};
+$('undoBtn').onclick=undo;
+$('redoBtn').onclick=redo;
+$('resetBtn').onclick=resetAll;
+$('exportBtn').onclick=exportCSV;
+$('copyBtn').onclick=copyCSV;
+$('loadCsv').onclick=()=>$('fileCsv').click();
+$('loadRoute').onclick=()=>$('fileRoute').click();
+$('fileCsv').onchange=ev=>{ const f=ev.target.files[0]; if(f) loadCSVFile(f); ev.target.value=''; };
+$('fileRoute').onchange=ev=>{ const f=ev.target.files[0]; if(f) loadRouteFile(f); ev.target.value=''; };
+
+window.addEventListener('keydown', ev=>{
+  const tag=(ev.target.tagName||'').toLowerCase();
+  if(tag==='input'||tag==='textarea') return;
+  const meta = ev.metaKey || ev.ctrlKey;
+  if(meta && ev.key.toLowerCase()==='z'){
+    ev.preventDefault();
+    ev.shiftKey ? redo() : undo();
+    return;
+  }
+  if(meta && ev.key.toLowerCase()==='y'){ ev.preventDefault(); redo(); return; }
+  if(ev.key==='Escape'){ select(-1); return; }
+  if(ev.key.toLowerCase()==='f' && !meta){ fitView(); return; }
+  if(sel<0) return;
+  const step = meta ? 0.01 : (ev.shiftKey ? 1 : 0.1);
+  const map={ArrowLeft:[-step,0],ArrowRight:[step,0],ArrowUp:[0,step],ArrowDown:[0,-step]};
+  if(map[ev.key]){ ev.preventDefault(); nudge(...map[ev.key]); }
+});
+
+window.addEventListener('resize', ()=>{
+  sizeCanvas();
+  if(fitted) fitView(); else draw();
+  // ⚠️ 时序图必须**无条件**重绘。
+  //   `sizeCanvas()` 改了 canvas 的 width/height 会清空位图，
+  //   而 fitView() 只画主画布 —— 漏掉这一句，窗口一缩放时序图就变成空白。
+  drawStrip();
+});
+
+/* ══════════════════════════════════════════════════════════
+   10. 启动
+   ══════════════════════════════════════════════════════════ */
+sizeCanvas();
+updateRefPanel();
+refreshAll();
+fitView();
+})();
+</script>
+</body>
+</html>
