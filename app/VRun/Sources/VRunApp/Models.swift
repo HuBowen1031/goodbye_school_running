@@ -39,6 +39,11 @@ enum NoiseLevel: String, Codable, CaseIterable, Identifiable {
 
 // MARK: - 命令（GUI → 侧车）
 
+enum DevicePlatform: String, Codable {
+    case ios, android
+    var label: String { self == .ios ? "iPhone" : "Android" }
+}
+
 /// 一条发往侧车的命令。`command` 字段是分派键。
 struct Command: Encodable {
     let command: String
@@ -48,6 +53,7 @@ struct Command: Encodable {
     var sampleRate: Double?
     var seed: Int?
     var points: [[Double]]?
+    var platform: DevicePlatform?
 
     enum Name {
         static let routeSet      = "route.set"
@@ -58,12 +64,13 @@ struct Command: Encodable {
         static let runStop       = "run.stop"
         static let deviceCleanup = "device.cleanup"
         static let deviceStatus  = "device.status"
+        static let deviceInstall = "device.install"
         static let estimate      = "estimate"
     }
 
     // Python 直接在消息顶层取参数，所有命令共用同一套字段和单位。
     enum CodingKeys: String, CodingKey {
-        case command, speed, distance, noise, seed, points
+        case command, speed, distance, noise, seed, points, platform
         case sampleRate = "sample_rate"
     }
 
@@ -78,8 +85,8 @@ struct Command: Encodable {
                 sampleRate: sampleRate, seed: 0)
     }
 
-    static func deviceStatus() -> Command { Command(command: Name.deviceStatus) }
-    static func deviceCleanup() -> Command { Command(command: Name.deviceCleanup) }
+    static func deviceStatus(_ platform: DevicePlatform = .ios) -> Command { Command(command: Name.deviceStatus, platform: platform) }
+    static func deviceCleanup(_ platform: DevicePlatform = .ios) -> Command { Command(command: Name.deviceCleanup, platform: platform) }
 
     static func routeSet(_ points: [[Double]]) -> Command {
         Command(command: Name.routeSet, points: points)

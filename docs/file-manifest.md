@@ -8,12 +8,12 @@
 >
 > | 项 | 值 |
 > | --- | --- |
-> | 版本 | **v18（2026-12-28）** |
-> | 对应 `works.md` | v13 |
+> | 版本 | **v19（2026-12-28）** |
+> | 对应 `works.md` | v14 |
 > | 语言约定 | 代码注释、文档、GUI 文案**一律中文** |
-> | 测试规模 | Python **483 passed** / Swift **86 passed** |
+> | 测试规模 | Python **491 passed** / Swift **87 passed** |
 >
-> VRun 1.0.2 的本机构建、启动方式和故障排查见 [README](../README.md)。
+> VRun 1.1.0 的本机构建、启动方式和故障排查见 [README](../README.md)。
 > 代码与协议调整时同步维护 §4、§5 和 `works.md` §4.2、§4.4。
 >
 > ⚠️ **计数纪律（v6 新增，v7 续用）**：本文所有「N 个文件 / N 项」都由 `git ls-files`
@@ -44,7 +44,7 @@
 - 想要「**滑块面板**」→ `app/VRun/Sources/VRunApp/` 里带 ★ 的 4 个文件
 - 想要「**证明它是对的**」→ `tests/` + `tests/golden/estimate.json`
 
-**规模概览**：全项目共 **80 项 = 79 个文件 + 1 个运行时目录**（详见 §10 交叉表）。
+**规模概览**：全项目共 **86 项 = 85 个文件 + 1 个运行时目录**（详见 §10 交叉表）。
 
 ---
 
@@ -545,7 +545,10 @@ def checks(p, model: str) -> list[Check]: ...
 
 ---
 
-### 4.2 ② 设备层（2 个文件）
+### 4.2 ② 设备层
+
+`src/vrun/android.py` 使用 adb 选择 USB 设备并连接助手。手机助手由 `android/AndroidManifest.xml`、`MainActivity.java` 和 `BridgeService.java` 组成。前台服务负责提供模拟 GPS、心跳超时及清理。`scripts/build_android.sh` 负责离线打包，`tests/test_android.py` 验证连接协议。见 F30。
+
 
 > **全项目唯一允许 `import pymobiledevice3` 的地方。**
 > M1 完全不需要它，M2 才动。`safety.py` 的骨架在 M1 就能用**假 bridge** 写完并单测。
@@ -1130,12 +1133,13 @@ environment.yml            ← conda 层：python 版本、conda 包
 | **M3** macOS GUI | `app/VRun/` 全部（`Package.swift` + 14 源 + 7 测试 = 22）+ `tests/` 3 | 25 | ❌（可对假数据离线调试） |
 | **M4** 冒烟验证 | `src/vrun/soak.py`、`docs/findings.md`（2）+ `tests/` 5 | 7 | ✅ |
 | **M5** 打包与文档 | `scripts/build_app.sh`、`scripts/app_icon.swift`、`README.md` | 3 | ❌ |
+| **Android** | 手机助手、ADB 桥、构建脚本、测试（§4.2） | 6 | Android 真机 |
 | **工具（跨阶段）** | `scripts/offset_editor.py`、`scripts/offset_editor_template.html`、`tests/test_offset_editor.py`（3） | 3 | ❌ |
 | **文档（跨阶段）** | `docs/file-manifest.md`（本文） | 1 | — |
 | **运行时** | `logs/`（**不入库**） | 1 | — |
-| **合计** | | **80** | |
+| **合计** | | **86** | |
 
-> **80 项 = 79 个文件 + 1 个运行时目录**。按 Git 跟踪文件和未忽略的新文件核对。
+> **86 项 = 85 个文件 + 1 个运行时目录**。按 Git 跟踪文件和未忽略的新文件核对。
 > `dist/`、SwiftPM 缓存、测试缓存和坐标日志均不计入源文件。
 
 > ⚠️ 本表在 v6 之前长期与正文不一致：分项加总 53、合计却写 54、页首又写「48 个文件」，
@@ -1175,6 +1179,7 @@ environment.yml            ← conda 层：python 版本、conda 包
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
 | 2026-10-21 | **v16** | **M4 验收达成 + App 判定口径定案**：① 望江真机跑通（3204.4 m / 1164 点 / **19:24**，**ETA 差 +0.73 s**、**1162 次注入 0 丢失 0 超时**、清理已确认）；② 用户在校园 App 上确认：**判有效**、里程 **约 3.09 km**、速度 **约 10 km/h（配速 6'00"）** ⇒ 三条规则被**实测钉死**：**计距口径 = 5 秒滑动平均**（正是 `plan_laps` 搜圈数用的口径 ⇒ 34 圈不多不少）、**速度判定看平均值不是瞬时值**（⇒ R3「最低速度 ≥ 6 km/h」对这个 App **不适用**，这解释了它一直「判负」的真正原因）、**真实电子围栏半径 > 21.37 m**（⇒ 30 m 直径的圈够用，不必缩到 15 m）；③ R1–R5 全部落定；④ 同步更新 `works.md` §6 M4 清单与 `docs/findings.md` F16 |
+| 2026-12-28 | **v19** | Android USB 助手与设备切换，真机验证见 F30。 |
 | 2026-12-28 | **v18** | 修正高德底图与手机的坐标换算，补充地图点击、设备写入及回显测试。见 F29。 |
 | 2026-12-22 | **v17** | 更新主窗口布局和取景逻辑，ProbeApp 增加真机回调观测，修复启动清理和刷新等待时间。见 F28。 |
 | 2026-12-22 | **v16** | M5 完成。增加 README、图标脚本、跨进程替身及窗口和会话测试。更新协议与清理时序，校验解压后的应用包。 |

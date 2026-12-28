@@ -1,8 +1,8 @@
 # VRun
 
-用 macOS 上的 SwiftUI 和 MapKit 绘制路线，预览配速、预计用时和 GPS 噪声。在获授权的测试设备上，可以通过 USB 让 iPhone 沿路线模拟移动。
+用 macOS 上的 SwiftUI 和 MapKit 绘制路线，预览配速、预计用时和 GPS 噪声。在获授权的测试设备上，可以通过 USB 让 iPhone 或 Android 手机沿路线模拟移动。
 
-**仅做离线计算时，可以拔掉 iPhone。** 应用启动后会尝试连接设备并清除上次残留的模拟位置。不要与其它定位模拟工具同时运行。预置起点就会改变手机的系统定位，可能影响地图、导航和其他应用。测试结束后请执行清理，并在手机地图中确认真实位置恢复。
+**仅做离线计算时，可以拔掉手机。** 应用启动后会尝试连接上次选择的平台并清除上次残留的模拟位置。不要与其它定位模拟工具同时运行。预置起点就会改变手机的系统定位，可能影响地图、导航和其他应用。测试结束后请执行清理，并在手机地图中确认真实位置恢复。
 
 ## 第一次运行
 
@@ -30,7 +30,7 @@ export PYTHONPATH="$PWD/src"
 
 ## 画路线和预览
 
-**绘制前确认底图。** 江安校区截图左下角标有「高德地图」，保持默认的 **路线工具 → 高德底图（GCJ-02）** 即可。VRun 1.0.2 会把点击位置换算成 GPS 坐标，再将手机位置映射回底图，不能再手动平移一次。若使用 WGS-84 底图，请在画第一个点前选择 **原始坐标（WGS-84）**。已有路线时坐标选项锁定，切换前需清空路线。
+**绘制前确认底图。** 江安校区截图左下角标有「高德地图」，保持默认的 **路线工具 → 高德底图（GCJ-02）** 即可。从 VRun 1.0.2 起，程序会把点击位置换算成 GPS 坐标，再将手机位置映射回底图，不能再手动平移一次。若使用 WGS-84 底图，请在画第一个点前选择 **原始坐标（WGS-84）**。已有路线时坐标选项锁定，切换前需清空路线。
 
 默认模式沿用项目的经纬度范围判断，范围以外不换算。范围内也可能包含其他地区，程序无法根据图商标志自动识别底图。设置仅本次启动有效。
 
@@ -51,7 +51,24 @@ export PYTHONPATH="$PWD/src"
 
 ## 真机会话
 
+### Android（实验支持）
+
+VRun 1.1.0 通过 ADB 和手机上的「VRun 助手」模拟系统 GPS，最低 Android 9。使用 Android [测试位置接口](https://developer.android.com/reference/android/location/LocationManager#addTestProvider(java.lang.String,%20android.location.provider.ProviderProperties))，系统保留模拟位置标记。使用网络定位、自有融合服务或拒绝模拟位置的应用可能显示不同结果。
+
+1. 在 Mac 安装 Android SDK Platform-Tools。程序从 `VRUN_ADB`、PATH、Android SDK 环境变量和 `~/Library/Android/sdk` 查找 adb。只连接一台 USB 测试手机，打开系统定位、开发者选项及 USB 调试，允许这台 Mac。
+2. 在左栏选择 **Android**，首次使用点 **安装助手** 并在手机上确认安装。该操作仅安装或更新并打开助手。已安装可跳过。
+3. 在手机的[开发者选项](https://developer.android.com/studio/debug/dev-options#debugging)里把「选择模拟位置信息应用」设为 **VRun 助手**。回到助手，点 **启动 USB 服务**。在 Mac 点 **刷新**。后续绘图和会话与 iPhone 相同。
+4. 运行前先核对一个已知地标。切换平台前请先清理。若 USB 断开或助手被系统挂起，请回到手机上的助手点 **停止并清理**。权限被撤销时，先恢复授权再打开助手。确认地图已获得新定位后，再关闭模拟位置授权或卸载助手。
+
+V2046A 上已验证 Android 11 前台短程移动。后台和 USB 连接曾中断，建议先保持助手在前台测试。系统可能缓存旧位置。详见 [F30](docs/findings.md#f30-android-usb-真机验证)。
+
+从源码打包时，先用 `scripts/build_android.sh` 生成本机调试签名的 `dist/VRunHelper.apk`，再运行 `scripts/build_app.sh --no-open --archive`。需要 JDK、Android SDK Platform 35 和 Build Tools 35.0.0。构建脚本默认使用 Android Studio 自带的 JDK 和本机 Android 调试签名，更新时保留同一签名并增加 versionCode。已有 APK 时会自动打入 Mac 应用。
+
+### iPhone
+
 连接一台获授权的测试 iPhone，解锁、信任此电脑，并按设备要求开启开发者模式。测试期间保持连接。环境和设备接入记录见 [设备预检](docs/preflight.md)。
+
+### 两个平台共用的步骤
 
 1. 点左上角 **刷新**。确认设备显示已连接，绘制至少两个点且长度超过 10 米的路线。
 2. 点 **预置起点**，核对手机地图上的位置。静置约 15 秒后，地图下方显示「已预置」才可点 **开始**。预置、运行和暂停期间，路线与参数锁定。
@@ -60,7 +77,7 @@ export PYTHONPATH="$PWD/src"
 
 本次在 iPhone 17 Pro 上用 Core Location 探针完成了约 160 米的直线测试，含暂停、继续和清理。[验收记录](docs/findings.md#f28-真机短程测试与建连超时)说明了测量方式和结果。首次建立 USB 隧道可能超过 10 秒，检测期间无需反复刷新。
 
-### 手机位置未恢复
+### iPhone 位置未恢复
 
 保持 USB 连接，解锁后点 **紧急清理**。若界面异常或显示「清理未确认」，先结束正在运行的测试，再执行以下命令。
 
@@ -88,7 +105,7 @@ mkdir -p logs
 - 轨迹编辑器会生成独立的 `logs/demo_editor.html`。用浏览器打开、拖动点位，再导出新 CSV。可用 `--route 路线.json` 代替 `--no-ref`，拟合并对比参考路径。
 - `simulate` 和 `gpx` 支持 `--route`。路线 JSON 示例为 `{"version":1,"points":[[30.5554,103.9907],[30.5564,103.9917]]}`，坐标顺序为 WGS-84 纬度、经度。省略 `--distance` 时保留文件中的路线长度。
 - 圈模式的 `--diameter` 单位为米，`--laps` 指定圈数，`--smooth` 设置平滑窗口秒数。`--coord-system` 可选 `wgs84`、`gcj02`、`bd09`。**去掉 `--dry-run` 将进入真机测试**，请先核实设备和坐标。
-- `device-status` 会探测设备。`panic-clear` 会清除模拟位置。各命令可加 `--help` 查看选项。
+- 独立 CLI 的设备命令仍用于 iPhone。Android 通过主程序和侧车连接。`device-status` 会探测设备。`panic-clear` 会清除模拟位置。各命令可加 `--help` 查看选项。
 
 ## 架构和通信
 

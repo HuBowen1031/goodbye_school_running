@@ -199,6 +199,10 @@ class SafetyGuard:
             except Exception as exc:
                 log.warning("借主循环清理失败，转子进程：%r", exc)
 
+        if getattr(self._bridge, "platform", None) == "android":
+            # Android 助手在管道断开或心跳超时后自行清理。严禁转用 iPhone 的兜底命令。
+            log.warning("未收到 Android 清理确认，请在助手中检查定位状态")
+            return False
         return self._cleanup_via_subprocess()
 
     def _cleanup_via_subprocess(self) -> bool:

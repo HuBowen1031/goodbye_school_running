@@ -46,6 +46,7 @@ CMD_RUN_RESUME = "run.resume"
 CMD_RUN_STOP = "run.stop"
 CMD_DEVICE_CLEANUP = "device.cleanup"
 CMD_DEVICE_STATUS = "device.status"
+CMD_DEVICE_INSTALL = "device.install"
 CMD_ESTIMATE = "estimate"
 
 # 实测 macOS 回落到用户态隧道需要 10.39 秒。首次清理和刷新共用建连预算。
@@ -54,7 +55,7 @@ DEVICE_CONNECT_TIMEOUT_S = 20
 COMMANDS: tuple[str, ...] = (
     CMD_ROUTE_SET, CMD_RUN_PREPARE, CMD_RUN_START,
     CMD_RUN_PAUSE, CMD_RUN_RESUME, CMD_RUN_STOP,
-    CMD_DEVICE_CLEANUP, CMD_DEVICE_STATUS, CMD_ESTIMATE,
+    CMD_DEVICE_CLEANUP, CMD_DEVICE_STATUS, CMD_DEVICE_INSTALL, CMD_ESTIMATE,
 )
 
 # 侧车 → GUI 的事件名
@@ -263,6 +264,37 @@ _BRIDGE = None
 _SESSION = None
 
 
+async def _select_platform(platform: str):
+    """只在设备命令中选平台。运行或保留末点期间不得更换清理对象。"""
+    global _BRIDGE, _SESSION
+    if platform not in ("ios", "android"):
+        raise ProtocolError(ERR_BAD_ARGS, "未知设备平台")
+    if platform == getattr(_BRIDGE, "platform", "ios"):
+        return
+    if _SESSION is not None and _SESSION.needs_cleanup:
+        raise ProtocolError(ERR_BAD_ARGS, "切换设备前请清理模拟位置")
+    if _BRIDGE is not None:
+        await _BRIDGE.aclose()
+    reset_shared_state()
+    if platform == "android":
+        from .android import AndroidBridge
+        _BRIDGE = AndroidBridge(on_disconnect=lambda snapshot: _emit_event(EV_DEVICE, snapshot))
+
+
+async def _handle_device_install(payload: dict):
+    if payload.get("platform") != "android":
+        raise ProtocolError(ERR_BAD_ARGS, "仅 Android 支持安装助手")
+    if (_SESSION is not None and _SESSION.needs_cleanup) or _shared_bridge().status().connected:
+        raise ProtocolError(ERR_BAD_ARGS, "请在未连接助手且已清理时安装")
+    from .android import install_helper
+    from .device import DeviceError
+    try:
+        await asyncio.to_thread(install_helper)
+    except DeviceError as exc:
+        return event(EV_DEVICE, connected=False, error=str(exc))
+    return event(EV_DEVICE, connected=False, message="助手已安装，请在手机选择模拟位置应用，启动 USB 服务后刷新")
+
+
 def _shared_bridge():
     global _BRIDGE
     if _BRIDGE is None:
@@ -397,6 +429,7 @@ def _run_config(payload: dict, session=None) -> dict:
 HANDLERS: dict[str, Handler] = {
     CMD_ESTIMATE: _handle_estimate,
     CMD_DEVICE_STATUS: _handle_device_status,
+    CMD_DEVICE_INSTALL: _handle_device_install,
     CMD_ROUTE_SET: _handle_route_set,
     CMD_RUN_PREPARE: _handle_run_prepare,
     CMD_RUN_START: _handle_run_start,
@@ -427,6 +460,8 @@ async def dispatch(message: dict) -> Optional[dict]:
             f"未知命令 {name!r}。",
             f"可选命令：{', '.join(COMMANDS)}",
         )
+    if name in (CMD_DEVICE_STATUS, CMD_DEVICE_CLEANUP, CMD_DEVICE_INSTALL) and "platform" in message:
+        await _select_platform(message["platform"])
     return await handler(message)
 
 

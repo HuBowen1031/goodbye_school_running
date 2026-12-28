@@ -41,8 +41,8 @@ CONFIG="release"
 #    治标 xattr -cr 会被再次写回，正解是**别在同步目录里组装**。
 OUT="/tmp/vrun-dist"
 BUNDLE_ID="com.vrun.app"
-VERSION="1.0.2"
-BUILD_N="7"
+VERSION="1.1.0"
+BUILD_N="8"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -96,6 +96,10 @@ cp -X "$BIN" "$APP/Contents/MacOS/VRunApp"
 # 只复制运行必需的文件，避免打包个人坐标、缓存和仓库绝对路径。
 cp -X src/vrun/*.py "$RES/repo/src/vrun/"
 cp -X scripts/resolve_python.sh scripts/panic-clear.sh "$RES/repo/scripts/"
+if [[ -f dist/VRunHelper.apk ]]; then
+    mkdir -p "$RES/repo/dist"
+    cp -X dist/VRunHelper.apk "$RES/repo/dist/"
+fi
 cp -X LICENSE "$RES/"
 swift scripts/app_icon.swift "$STAGE/AppIcon.iconset"
 iconutil -c icns "$STAGE/AppIcon.iconset" -o "$RES/AppIcon.icns"

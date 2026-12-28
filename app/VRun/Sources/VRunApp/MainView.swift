@@ -15,6 +15,7 @@ struct MainView: View {
     @State private var mapSize = CGSize.zero
     @State private var fitRequest = 0
     @State private var mapCoordinates: MapCoordinates = .gcj02
+    @AppStorage("devicePlatform") private var lastPlatform = DevicePlatform.ios
     @State private var cleanupRequested = false
 
     init(sidecar: SidecarClient) {
@@ -80,8 +81,9 @@ struct MainView: View {
         }
         .onAppear {
             session.logSink = { [weak store = logStore] entry in store?.append(entry) }
-            session.bootstrap()
+            session.bootstrap(platform: lastPlatform)
         }
+        .onChange(of: session.platform) { lastPlatform = session.platform; cleanupRequested = false }
         .onChange(of: route.points) { cleanupRequested = false }
         .task(id: [session.speedKmh, session.targetDistanceM, session.sampleRate, session.noise.scale]) {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
@@ -269,7 +271,7 @@ struct MainView: View {
         }
         .buttonStyle(.borderless)
         .foregroundStyle(Color.riskRed)
-        .disabled(session.isCleaning)
+        .disabled(session.isCleaning || session.isInstalling)
         .help("停止推进并清除手机上的模拟定位")
         if session.phase.isActive {
             Button("停止", systemImage: "stop.fill", action: session.stop)
@@ -325,7 +327,7 @@ struct MainView: View {
     }
 
     private var sessionHint: String {
-        if showCleared { return "请在 iPhone 地图上核对当前位置" }
+        if showCleared { return "请在手机地图上核对当前位置" }
         if session.isSpeedLocked || session.phase == .failed || session.phase == .stopped {
             if session.live.isLive && session.pending == nil && [.running, .paused].contains(session.phase) {
                 return "目标 \(session.live.targetSpeedText) · 波动 \(session.live.sigmaText)"
@@ -338,7 +340,7 @@ struct MainView: View {
         if !route.isRoutable {
             return route.points.isEmpty ? "点击左上角「绘制路线」开始" : "路线需要至少两个点且超过 10 米"
         }
-        if !session.deviceConnected { return "连接并解锁 iPhone 后，点击侧栏刷新" }
+        if !session.deviceConnected { return session.platform == .android ? "启动手机上的 VRun 助手后，点击侧栏刷新" : "连接并解锁 iPhone 后，点击侧栏刷新" }
         return "预置将按图上 \(routeLength) 运行"
     }
 

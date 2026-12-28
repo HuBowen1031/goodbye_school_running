@@ -88,6 +88,34 @@ final class SessionFlowTests: XCTestCase {
         }
     }
 
+    func testAndroidSwitchKeepsRouteAndProtectsCleanup() async throws {
+        let client = testClient()
+        defer { client.stop() }
+        let route = RouteModel()
+        route.add(GeoPoint(lat: 30, lon: 104))
+        route.add(GeoPoint(lat: 30.001, lon: 104))
+        let session = SessionController(sidecar: client, route: route)
+        session.bootstrap()
+        try await waitFor("初次连接") { session.deviceConnected }
+        session.selectPlatform(.android)
+        XCTAssertFalse(session.deviceConnected)
+        try await waitFor("Android 连接") { session.deviceName == "Android 测试机" }
+        XCTAssertEqual(route.points.count, 2)
+        session.prepare()
+        try await waitFor("预置") { session.phase == .prepared }
+        session.selectPlatform(.ios)
+        XCTAssertEqual(session.platform, .android)
+        session.stop()
+        try await waitFor("停止") { session.phase == .stopped }
+        XCTAssertFalse(session.canSwitchPlatform)
+        session.cleanup()
+        try await waitFor("清理") { session.phase == .cleaned }
+        session.selectPlatform(.ios)
+        try await waitFor("返回 iPhone") { session.deviceName == "测试设备" }
+        XCTAssertEqual(session.platform, .ios)
+        XCTAssertTrue(session.canPrepare)
+    }
+
     private func mapView(in view: NSView) -> PenMapView? {
         if let map = view as? PenMapView { return map }
         for child in view.subviews {

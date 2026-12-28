@@ -1,18 +1,18 @@
-# VRun — iPhone 位置模拟器（校园跑步 App 测试工具）
+# VRun — iPhone 与 Android 位置模拟器（校园跑步 App 测试工具）
 
 > 本文件即项目根目录 `works.md`（2026-10-09 落地）。
 > 代码注释、文档、GUI 文案**一律中文**。
 > 目标读者：用户审阅 + 后续接手的 Agent。
 
-## 当前交付状态（v13，2026-12-28）
+## 当前交付状态（v14，2026-12-28）
 
-**VRun 1.0.2** 已修正高德底图选点及设备位置回显，见 [F29](docs/findings.md#f29-江安校区的地图坐标偏移)。首次使用见 [README](README.md)，协议以 §4.2 为准。
+**VRun 1.1.0** 增加 Android USB 实验支持，见 [F30](docs/findings.md#f30-android-usb-真机验证)。1.0.2 已修正高德底图选点及设备位置回显，见 [F29](docs/findings.md#f29-江安校区的地图坐标偏移)。首次使用见 [README](README.md)，协议以 §4.2 为准。
 此前的逐版记录保留了各阶段的判断，当期状态以本节、§6 M5 和 §10 为准。
 
 - 复查发现旧版 GUI 缺少会话按钮，预览参数、坐标顺序、预置和开始时序也与 Python 不一致。已接通并增加 SwiftUI 窗口到 Python 的跨进程回归测试，详见 [F26](docs/findings.md#f26-图形界面与侧车的完整会话)。
 - 单独区分会话通知、实时读数与设备快照。程序只在看到真实的清理结果后报告成功，异常退出按 F27 处理。
 - iPhone 17 Pro 真机复核见 [F28](docs/findings.md#f28-真机短程测试与建连超时)。机上独立定位探针确认预置、移动和清理后非模拟样本恢复。单独验证了暂停、继续和慢隧道建连。
-- 自动测试通过 Python 483 项、Swift 86 项。图形界面测试使用真实 MapKit、进程管道和引擎，手机由替身提供。真机复核通过侧车命令执行。
+- 自动测试通过 Python 491 项、Swift 87 项。图形界面测试使用真实 MapKit、进程管道和引擎，手机由替身提供。真机复核通过侧车命令执行。
 
 **v2 修订（2026-10-09）**
 
@@ -478,7 +478,8 @@ flowchart TB
 | `run.pause` / `run.resume` | — |
 | `run.stop` | 停止推进，保留最后一次注入的位置 |
 | `device.cleanup` | 中断静置或停止引擎，等待注入完成后清除模拟定位。回执含 `cleared` |
-| `device.status` | 连接 / DDI / 隧道 状态查询 |
+| `device.status` | 连接状态查询。此命令和 `device.cleanup` 可传 `platform`（`ios` 或 `android`），省略则沿用当前平台，初始为 iOS。活动会话清理前不能切换 |
+| `device.install` | 必填 `platform: "android"`。由用户点击安装助手后发出，在未连接助手且无待清理会话时安装并打开 APK |
 | **`estimate`** ★ | `{speed, distance, noise, sample_rate, profile, seed}`（不需连接设备） |
 
 **侧车 → GUI**
@@ -524,6 +525,7 @@ Virtual_Location_Software_For_Apple/
 │   ├── noise.py                # 双层 AR(1) 噪声 + 跳点（可复现）
 │   ├── engine.py               # TrackEngine：真实时钟积分 → 经纬度序列
 │   ├── estimate.py             # ★ 配速 / ETA / 安全带（GUI 预览的权威来源）
+│   ├── android.py              # Android USB 桥、助手安装、心跳和清理
 │   ├── device.py               # DeviceBridge：pymobiledevice3 / DVT 封装
 │   ├── safety.py               # SafetyGuard：幂等清理
 │   ├── ipc.py                  # JSON Lines 协议
@@ -550,7 +552,9 @@ Virtual_Location_Software_For_Apple/
 │   │   ├── RouteModel.swift         # 路线点集与编辑（与绘制解耦）
 │   │   └── SidecarClient.swift      # JSON Lines 通信
 │   └── Tests/VRunAppTests/     # Swift 单测、窗口和跨进程测试
+├── android/                    # 助手清单、主界面和前台服务
 ├── tests/
+│   ├── test_android.py         # USB 选择、协议与平台隔离
 │   ├── conftest.py                  # 固定种子 / 假时钟 / 假 bridge
 │   ├── test_estimate.py             # ★ 配速 / ETA / 安全带
 │   ├── test_geo.py / test_route.py / test_profile.py
@@ -566,6 +570,7 @@ Virtual_Location_Software_For_Apple/
 │   └── golden/                      # estimate.json、session_events.json
 ├── scripts/
 │   ├── resolve_python.sh       # ★ 解析解释器路径（F7；任何地方不许硬编码）
+│   ├── build_android.sh        # Android 助手构建与签名
 │   ├── build_app.sh            # SwiftPM 构建 + 组装 .app
 │   ├── app_icon.swift          # 构建时生成应用图标
 │   ├── offset_editor.py / offset_editor_template.html  # 离线轨迹编辑

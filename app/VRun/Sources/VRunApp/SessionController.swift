@@ -76,6 +76,10 @@ final class SessionController: ObservableObject {
     // MARK: - 会话
 
     @Published private(set) var phase: Phase = .idle
+    @Published private(set) var platform: DevicePlatform = .ios
+    @Published private(set) var isInstalling = false
+    var canSwitchPlatform: Bool { !isRefreshingDevice && !isSpeedLocked && phase != .stopped && !requiresCleanup }
+    private var requiresCleanup = false
     @Published private(set) var deviceConnected = false
     /// 设备名（`iPhone 18,1` 之类）。未连接时为 nil。
     @Published private(set) var deviceName: String?
@@ -103,7 +107,10 @@ final class SessionController: ObservableObject {
     @Published private(set) var pending: String?
     var isCleaning: Bool { pending == Command.Name.deviceCleanup }
     var isSpeedLocked: Bool { phase.isActive || pending != nil }
-    var canPrepare: Bool { deviceConnected && !isRefreshingDevice && !isSpeedLocked && route.isRoutable }
+    var canPrepare: Bool {
+        guard !(platform == .android && requiresCleanup && phase == .failed) else { return false }
+        return deviceConnected && !isRefreshingDevice && !isSpeedLocked && route.isRoutable
+    }
     var distanceValid: Bool { targetDistanceM.isFinite && targetDistanceM > 0 }
     var canStop: Bool { phase.isActive && !isCleaning && pending != Command.Name.runStop }
 
@@ -123,13 +130,14 @@ final class SessionController: ObservableObject {
 
     }
 
-    func bootstrap() {
+    func bootstrap(platform initial: DevicePlatform? = nil) {
         guard !sidecar.state.isRunning else { return }
+        if let initial, canSwitchPlatform { platform = initial }
         sidecar.start()
         guard sidecar.state.isRunning else { return }
         refreshEstimate()
         // 侧车就绪之后只发一次。清理回执本身包含设备快照。
-        queryDevice(.deviceCleanup())
+        queryDevice(.deviceCleanup(platform))
     }
 
     private func log(_ level: LogLevel, _ text: String) {
@@ -202,6 +210,10 @@ final class SessionController: ObservableObject {
 
     func apply(_ ev: SidecarEvent) {
         if ev.event == "error" {
+            if isRefreshingDevice && [Command.Name.deviceStatus, Command.Name.deviceInstall, Command.Name.deviceCleanup].contains(ev.command ?? "") {
+                finishDeviceQuery(note: ev.message ?? "未能连接设备")
+                return
+            }
             if ev.code == "injection_degraded" || ev.command == Command.Name.estimate { return }
             if isCleaning && ev.command != Command.Name.deviceCleanup { return }
             fail(ev.message ?? "会话异常，请清理位置")
@@ -213,20 +225,26 @@ final class SessionController: ObservableObject {
             finishDeviceQuery()
             deviceConnected = connected
             deviceName = ev.deviceName
-            deviceError = ev.error
+            deviceError = ev.error ?? ev.message
+            if let note = ev.message { log(.info, note) }
             route.deviceConnected = connected
             route.deviceLocation = connected ? ev.location : nil
             log(connected ? .success : .info, connected ? "设备已连接" : "未连接，可离线预览")
             if let error = ev.error { log(.warn, error) }
 
+            if platform == .android && !connected && phase.isActive && !isCleaning {
+                fail("Android 已断开，请在助手中确认清理，再刷新设备")
+                return
+            }
             // 会话内部还会发只有 phase 的通知。仅以带设备快照的清理回执为准。
             if let cleared = ev.cleared, isCleaning || connected {
                 if cleared {
+                    requiresCleanup = false
                     pending = nil
                     live.reset()
                     transition(.cleaned, "已清除模拟定位")
                 } else {
-                    fail("清理未确认，请重试或运行 panic-clear.sh")
+                    fail(platform == .android ? "请在手机助手中停止并清理，再刷新重试" : "清理未确认，请重试或运行 panic-clear.sh")
                 }
             }
             return
@@ -234,6 +252,7 @@ final class SessionController: ObservableObject {
         guard !isCleaning else { return }
         if ev.event == "progress", ev.routePoints != nil, pending == Command.Name.routeSet {
             // 只在路线校验通过后才预置，防止无效路线触发上一次的坐标。
+            requiresCleanup = true
             send(.prepare(speed: speedKmh, noise: noise, sampleRate: sampleRate),
                  note: "正在预置起点…")
             return
@@ -295,22 +314,42 @@ final class SessionController: ObservableObject {
     ///     RSD 隧道是**进程级单例**，并发探测会互相打架。
     ///     侧车那边共用同一个 bridge，重复 connect 会被去重，
     ///     但按钮连点仍然会刷出一串无意义的请求与日志。
+    func selectPlatform(_ next: DevicePlatform) {
+        guard canSwitchPlatform, next != platform else { return }
+        platform = next
+        deviceConnected = false
+        deviceName = nil
+        deviceError = nil
+        route.deviceConnected = false
+        route.deviceLocation = nil
+        live.reset()
+        phase = .idle
+        refreshDeviceStatus()
+    }
+
+    func installHelper() {
+        guard platform == .android, !deviceConnected, canSwitchPlatform, sidecar.state.isRunning else { return }
+        queryDevice(Command(command: Command.Name.deviceInstall, platform: .android))
+    }
+
     func refreshDeviceStatus() {
         guard !isRefreshingDevice, !isSpeedLocked else { return }
         if !sidecar.state.isRunning {
             bootstrap()
             return
         }
-        queryDevice(.deviceStatus())
+        queryDevice(.deviceStatus(platform))
     }
 
     private func queryDevice(_ command: Command) {
         guard sidecar.send(command) else { return }
         isRefreshingDevice = true
+        isInstalling = command.command == Command.Name.deviceInstall
+        let timeout = isInstalling ? 90 : 30
         // 侧车建连最多 20 秒。为 Python 启动、定位清除与回执传输再留 10 秒。
         refreshTimeoutTask?.cancel()
         refreshTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(30))
+            try? await Task.sleep(for: .seconds(timeout))
             guard !Task.isCancelled else { return }
             self?.finishDeviceQuery(note: "设备连接超时，请解锁手机并重新插线后刷新")
         }
@@ -322,6 +361,7 @@ final class SessionController: ObservableObject {
         refreshTimeoutTask?.cancel()
         refreshTimeoutTask = nil
         isRefreshingDevice = false
+        isInstalling = false
         if let note {
             hasQueriedDevice = true
             deviceConnected = false
@@ -385,7 +425,7 @@ final class SessionController: ObservableObject {
     func cleanup() {
         guard !isCleaning else { return }
         if !sidecar.state.isRunning { sidecar.start() }
-        send(.deviceCleanup(), note: "等待清理确认…")
+        send(.deviceCleanup(platform), note: "等待清理确认…")
     }
 }
 

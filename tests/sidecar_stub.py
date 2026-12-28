@@ -48,7 +48,23 @@ class StubDevice:
 if __name__ == "__main__":
     # 后备清理也绝不允许访问 USB。
     SafetyGuard._cleanup_via_subprocess = lambda self: False
-    bridge = StubDevice(sys.argv[1] if len(sys.argv) > 1 else None)
+    from vrun import android, device
+
+    audit = sys.argv[1] if len(sys.argv) > 1 else None
+
+    class AndroidStub(StubDevice):
+        platform = "android"
+
+        def __init__(self, **kwargs):
+            super().__init__(audit)
+            self.snapshot.device_name = "Android 测试机"
+
+    android.AndroidBridge = AndroidStub
+    android.install_helper = lambda: None
+    device.DeviceBridge = lambda: StubDevice(audit)
+    bridge = StubDevice(audit)
+    from vrun import session
+    session.RunSession = lambda bridge, emit: RunSession(bridge, emit, settle_s=0.05)
     ipc._BRIDGE = bridge
     ipc._SESSION = RunSession(bridge, ipc._make_emitter(),
                               settle_s=float(sys.argv[2]) if len(sys.argv) > 2 else 0.05)
