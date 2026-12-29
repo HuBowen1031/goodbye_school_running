@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src https: data:; base-uri 'none'; form-action 'none'">
+<title>VRun</title>
+<link rel="stylesheet" href="leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+<script defer src="leaflet/leaflet.js"></script>
+<script defer src="geometry.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<svg class="icons" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="route" viewBox="0 0 24 24"><circle cx="5" cy="18" r="2.3"/><circle cx="19" cy="6" r="2.3"/><path d="M7.4 18H16a3 3 0 0 0 0-6H8a3 3 0 0 1 0-6h8.6"/></symbol>
+ <symbol id="undoIcon" viewBox="0 0 24 24"><path d="m9 4-6 6 6 6M3 10h11a6 6 0 0 1 0 12h-2"/></symbol>
+ <symbol id="focus" viewBox="0 0 24 24"><path d="M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5"/><circle cx="12" cy="12" r="4"/></symbol>
+ <symbol id="pin" viewBox="0 0 24 24"><path d="M12 22S4 13 4 9a8 8 0 1 1 16 0c0 4-8 13-8 13Z"/><circle cx="12" cy="9" r="2.7"/></symbol>
+ <symbol id="reload" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></symbol>
+ <symbol id="terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+ <symbol id="pencil" viewBox="0 0 24 24"><path d="M4 15 17 2l5 5L9 20l-7 2Zm10-10 5 5M4 15l5 5"/></symbol>
+</svg>
+<aside>
+ <header><span class="logo"><svg><use href="#route"/></svg></span><strong>VRun</strong><button class="plain" id="showLog"><svg><use href="#terminal"/></svg>运行日志</button></header>
+ <section>
+  <div class="row"><div class="switch" id="platform"><button data-v="ios">iPhone</button><button data-v="android">Android</button></div>
+  <button id="refresh"><svg><use href="#reload"/></svg>刷新</button></div>
+  <div class="row device"><span id="dot"></span><span id="device">等待连接</span><button hidden class="plain" id="install">安装助手</button></div>
+  <p id="deviceHint">通过 USB 连接手机，解锁后点击刷新。</p>
+ </section>
+ <section>
+  <div class="row"><h2>目标速度</h2><div class="switch" id="axis"><button data-v="speed">速度</button><button data-v="pace">配速</button></div></div>
+  <div class="row numbers"><div><b id="speedLabel"></b> km/h</div><div><strong id="paceLabel"></strong> /km</div></div>
+  <input id="speed" type="range" aria-label="速度或配速" min="0" max="1000">
+  <div class="row ends"><span id="low"></span><span id="high"></span></div>
+  <div class="presets" id="speedOptions"></div>
+ </section>
+ <section>
+  <div class="row"><h2><label for="distance">目标距离</label></h2><div class="field"><input type="number" id="distance" value="3000" min="1" max="100000" step="any">米</div></div>
+  <div class="presets" id="distOptions"></div>
+  <div class="row choice"><label>采样率</label><div class="switch" id="rate"><button data-v="0.5">0.5</button><button data-v="1">1</button><button data-v="2">2</button><button data-v="5">5 Hz</button></div></div>
+  <div class="row choice"><label>定位噪声</label><div class="switch" id="noise"><button data-v="off">关</button><button data-v="realistic">真实</button><button data-v="harsh">严苛</button></div></div>
+ </section>
+ <section id="preview">
+  <div class="row"><h2>用时预估</h2><b id="eta">—</b></div>
+  <div class="row minor"><span>速度波动</span><span id="sigma">—</span></div>
+  <div class="band"><div id="one"></div><div id="two"></div><i id="needle"></i></div>
+  <div class="row legend"><span>2σ 内</span><span>1σ 内</span><span>可能越界</span></div>
+  <p id="verdict" aria-live="polite"></p>
+ </section>
+</aside>
+<main>
+ <div id="map" aria-label="绘图地图"></div>
+ <div class="top">
+  <div class="panel tools">
+   <button id="pen"><svg><use href="#pencil"/></svg><span>绘制路线</span></button>
+   <button id="undo" title="撤销 (Ctrl+Z)"><svg><use href="#undoIcon"/></svg></button>
+   <button id="fit" title="显示全程"><svg><use href="#focus"/></svg></button>
+   <div class="sep"></div><span id="count">0 点</span><strong id="length">0 米</strong>
+  </div>
+  <div class="panel actions">
+   <button id="goto" title="输入坐标"><svg><use href="#pin"/></svg>坐标</button>
+   <button id="tools">路线工具 ﹀</button>
+  </div>
+ </div>
+ <div class="panel menu" id="routeMenu" hidden>
+  <button id="scale">缩放到目标距离</button>
+  <button id="trim">裁剪到目标距离</button>
+  <button id="loop">连接起终点</button>
+  <button id="reverse">反向路线</button>
+  <button id="import">导入路线 JSON</button>
+  <button id="export">保存路线 JSON</button>
+  <button class="danger" id="clear">清空路线</button>
+ </div>
+ <form id="coords" class="panel menu" hidden>
+  <strong>定位到坐标</strong>
+  <input id="point" placeholder="纬度, 经度" required aria-label="纬度和经度">
+  <select id="pointCrs" aria-label="输入坐标系"><option value="wgs">GPS · WGS-84</option><option value="gcj">高德 · GCJ-02</option></select>
+  <div class="row"><button type="submit">查看位置</button><button class="primary" id="append" type="button">添加为路线点</button></div>
+ </form>
+ <input type="file" id="file" hidden accept=".json,application/json">
+ <div id="banner" hidden role="alert"></div>
+ <div class="panel zoom"><button id="plus" title="放大">+</button><button id="minus" title="缩小">−</button></div>
+ <div class="panel dock">
+  <div id="metrics" hidden>
+   <div>已走距离<b id="travel">0 米</b></div><div>已用时间<b id="time">00:00</b></div>
+   <div>实时速度<b id="actual">—</b></div><div>当前配速<b id="pace">—</b></div>
+   <progress id="progress" max="1" value="0"></progress>
+  </div>
+  <div class="row">
+   <div class="state"><strong id="state" role="status">连接计算引擎中…</strong><p id="hint"></p></div>
+   <button id="cleanup" class="danger">紧急清理</button>
+   <button id="stop" hidden>停止</button>
+   <button id="primary" class="primary" disabled>预置起点</button>
+  </div>
+ </div>
+ <div id="credit"><span id="crs"></span> · <a id="attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></div>
+ <section class="panel" id="log" hidden>
+  <div class="row"><h2>运行日志</h2><button id="clearLog">清空</button><button id="closeLog" aria-label="关闭日志">关闭</button></div>
+  <ol id="entries"></ol>
+ </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,11 @@
+<Window x:Class="VRun.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:wv="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+ Title="VRun" Width="1260" Height="824" MinWidth="960" MinHeight="640" Background="#F5F7FA"
+ WindowStartupLocation="CenterScreen" Loaded="LoadWindow" Closing="ClosingWindow">
+    <Grid>
+        <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center"
+                   FontSize="18" Foreground="#345067" Text="VRun   ·   正在启动…" />
+        <wv:WebView2 x:Name="Panel" />
+    </Grid>
+</Window>

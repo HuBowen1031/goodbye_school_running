@@ -473,7 +473,8 @@ async def _messages(stream: TextIO):
     """管道由事件循环监听。不能让阻塞的 readline 占住主线程或卡住退出。"""
     transport = None
     reader = None
-    if stream is sys.stdin and not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+    # Windows 的 Selector 事件循环不支持匿名管道，沿用下方的工作线程读取。
+    if sys.platform != "win32" and stream is sys.stdin and not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
         reader = asyncio.StreamReader(limit=8 * 1024 * 1024)
         transport, _ = await asyncio.get_running_loop().connect_read_pipe(
             lambda: asyncio.StreamReaderProtocol(reader), stream.buffer)

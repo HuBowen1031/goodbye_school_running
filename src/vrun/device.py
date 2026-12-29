@@ -51,12 +51,13 @@ import logging
 import platform
 import time
 from dataclasses import dataclass, field, replace
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
-# ⚠️ 唯一允许的设备层 import。① 纯计算层绝不能有它。
-from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
-from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
-from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
+# Android 和离线预览不应依赖 Apple 驱动或其动态库。
+if TYPE_CHECKING:
+    from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
+    from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
+    from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 
 log = logging.getLogger(__name__)
 
@@ -436,6 +437,9 @@ class DeviceBridge:
         if self._rsd is None:
             detail = "；".join(errors)
             self._set_status(tunnel_up=False, error=f"隧道建立失败：{detail}")
+            if platform.system() == "Windows":
+                raise TunnelError(f"RSD 隧道建立失败：{detail}。请确认已安装 Apple 移动设备驱动、"
+                                  "已开启开发者模式并使用 iOS 17.4 或更新版本。")
             raise TunnelError(
                 f"RSD 隧道建立失败：{detail}\n"
                 "iOS 17+ 的 DVT 必须走隧道。可试：`sudo pymobiledevice3 "
@@ -448,6 +452,9 @@ class DeviceBridge:
 
     async def _open_channel(self) -> None:
         """打开 DTX 通道并挂上 :class:`LocationSimulation`。"""
+        from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
+        from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
+
         rsd = await self._ensure_tunnel()
         self._dvt = DvtProvider(rsd)
         await self._dvt.__aenter__()

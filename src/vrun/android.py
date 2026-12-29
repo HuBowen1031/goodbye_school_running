@@ -5,16 +5,22 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 from .device import DeviceError, DeviceStatus, InjectionError, Phase
 
 
 def adb_path() -> str:
-    candidates = [os.getenv("VRUN_ADB"), shutil.which("adb")]
+    name = "adb.exe" if sys.platform == "win32" else "adb"
+    candidates = [os.getenv("VRUN_ADB")]
+    if sys.platform == "win32":
+        candidates.append(str(Path(__file__).resolve().parents[2] / "platform-tools" / name))
     for root in [os.getenv("ANDROID_HOME"), os.getenv("ANDROID_SDK_ROOT"),
-                 Path.home() / "Library/Android/sdk"]:
+                 Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Android/Sdk"
+                 if sys.platform == "win32" else Path.home() / "Library/Android/sdk"]:
         if root:
-            candidates.append(str(Path(root) / "platform-tools/adb"))
+            candidates.append(str(Path(root) / "platform-tools" / name))
+    candidates.append(shutil.which(name))
     for path in candidates:
         if path and os.path.isfile(path) and os.access(path, os.X_OK):
             return path
@@ -23,7 +29,9 @@ def adb_path() -> str:
 
 def adb(*args: str, timeout: int = 5) -> str:
     try:
-        result = subprocess.run([adb_path(), *args], capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run([adb_path(), *args], capture_output=True,
+                                encoding="utf-8", errors="replace", timeout=timeout,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired) as e:
         raise DeviceError("ADB 无响应，请检查 USB 连接") from e
     if result.returncode:

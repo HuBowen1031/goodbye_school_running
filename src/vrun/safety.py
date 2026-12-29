@@ -217,7 +217,8 @@ class SafetyGuard:
                 [sys.executable, "-m", "vrun", "panic-clear"],
                 timeout=self.SUBPROCESS_TIMEOUT,
                 capture_output=True,
-                text=True,
+                encoding="utf-8", errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 env=self._subprocess_env(),
             )
         except subprocess.TimeoutExpired:

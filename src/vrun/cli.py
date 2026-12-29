@@ -3,7 +3,7 @@
 用法（conda 不在非交互 shell 的 PATH 上，必须用全路径或 ``conda run``）::
 
     cd <项目根>
-    PYTHONPATH=src /Users/yuanjun/miniconda3/bin/conda run -n vrun \\
+    PYTHONPATH=src "$HOME/miniconda3/bin/conda" run -n vrun \\
         python -m vrun estimate --speed 10 --distance 3000
 
 三个子命令都不需要 iPhone：
