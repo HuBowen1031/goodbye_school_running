@@ -27,8 +27,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
           if ((Get-FileHash $zip).Hash -ne $env:EXPECTED) { throw 'Hash mismatch' }
           $path = Join-Path $env:RUNNER_TEMP 'VRun 测试'
-          New-Item -ItemType Directory -Path $path | Out-Null
-          tar -xf $zip -C $path
+          # Windows tar.exe 在英文系统上会把中文目录转成问号。
+          [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $zip).Path, $path)
       - name: Check launcher and WebView2 sidecar
         run: |
           Set-Location (Join-Path $env:RUNNER_TEMP 'VRun 测试')
