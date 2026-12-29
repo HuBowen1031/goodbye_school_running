@@ -36,3 +36,9 @@ node tests/windows_ui.cjs
 运行界面测试前设置 `CHROME` 为 Chrome 或 Edge 的绝对路径，`VRUN_PYTHON` 为 Python 3.12 路径。测试使用临时 Chromium 配置、替身瓦片、真实本地页面和 Python 测试侧车，覆盖绘图视口、两种坐标系、裁剪、速度预估、设备切换和恢复清理。该测试不会调用真机。
 
 Windows 主机验收时，完整解压到包含中文及空格的路径，关闭其他 VRun 实例后运行 `VRun\\Check.cmd test`。自检验证 Python、Windows 设备库导入和匿名管道，并启动 `VRun.exe --self-test` 验证 WPF、WebView2、侧车和 ETA 回显。自检模式禁止设备命令，不读取上次清理记录。正常退出码为 0。随后按 [Windows 使用指南](../../docs/windows.md) 单独验证 USB 驱动、连接、预置、移动、暂停、清理、断线和异常退出。
+
+## iPhone 向导验收
+
+完整解压后运行根目录的 `Start-iPhone.cmd test`。仅查询 Windows 服务和 WebView2 加载器，不访问手机、不安装组件。正常运行向导时，由内置 Python 检查依赖，按用户选择调用 WinGet 或打开官方页面。通过 USB 枚举、配对和开发者模式检查后以 `--iphone` 启动窗口，主程序自动发出一次设备状态查询。恢复清理和自检优先。
+
+发布包可在 GitHub Actions 手动运行 Windows ZIP 验收，输入本仓库的 Release 标签和本地构建的 SHA-256。任务先核对摘要，再在 Windows 主机的中文路径中运行两个自检。真机连接需单独测试。

@@ -107,10 +107,23 @@ async function main() {
       const p=map.containerPointToLatLng([560-$("map").getBoundingClientRect().left,300]);
       return Geo.distance(Geo.gcj(points[0]),[p.lat,p.lng])<.01;
     }));
-    config={diagnostic:true};
+    await page.evaluate(()=>localStorage.setItem("platform","android"));
+    let since=messages.length;
+    config={iphone:true};
+    await page.reload();
+    await page.waitForSelector("#dot.on");
+    assert.deepEqual(messages.slice(since).filter(m=>m.command.startsWith("device.")),
+      [{command:"device.status",platform:"ios"}]);
+    since=messages.length;
+    config={iphone:true,recovery:"android"};
+    await page.reload();
+    await wait("上次清理未确认");
+    assert.equal(await page.evaluate(()=>state.platform),"android");
+    config={diagnostic:true,iphone:true};
     await page.reload();
     await page.waitForFunction(()=>document.getElementById("eta").textContent==="18:09");
     assert.equal(messages.at(-1).command,"ui.checked");
+    assert(!messages.slice(since).some(m=>m.command.startsWith("device.") || m.command.startsWith("run.")));
     assert.deepEqual(errors,[]);
     console.log("通过：地图视口、坐标、缩放、裁剪、预估、跨平台会话和清理");
   } finally {

@@ -51,7 +51,7 @@ import logging
 import platform
 import time
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Callable, List, Optional
 
 # Android 和离线预览不应依赖 Apple 驱动或其动态库。
 if TYPE_CHECKING:
@@ -68,6 +68,7 @@ __all__ = [
     "TunnelError",
     "InjectionError",
     "DeviceBridge",
+    "check_iphone_usb",
 ]
 
 
@@ -89,6 +90,45 @@ class DeviceNotFound(DeviceError):
 
 class TunnelError(DeviceError):
     """RSD 隧道建立失败。这是 iOS 17+ 最常见的失败点。"""
+
+
+async def check_iphone_usb(confirm: Callable[[str], bool]) -> str:
+    """Windows 首次运行向导。只配对和检查前置条件，不开启定位会话。"""
+    from pymobiledevice3.lockdown import create_using_usbmux
+    from pymobiledevice3.services.amfi import AmfiService
+    from pymobiledevice3.usbmux import list_devices
+
+    try:
+        devices = [d for d in await asyncio.wait_for(list_devices(), 6) if d.is_usb]
+    except Exception as exc:
+        raise DeviceNotFound(f"无法访问 Apple USB 服务（{type(exc).__name__}），"
+                             "请重启 Apple Mobile Device Service 后重试。") from exc
+    if not devices:
+        raise DeviceNotFound("未发现 USB 设备。请使用数据线直连，解锁后确认「Apple 设备」或 iTunes 可识别手机。")
+    if len(devices) != 1:
+        raise DeviceNotFound("检测到多台 Apple 设备，请只保留要测试的 iPhone。")
+    try:
+        client = await asyncio.wait_for(create_using_usbmux(
+            serial=devices[0].serial, connection_type="USB", autopair=True, pair_timeout=60), 70)
+    except Exception as exc:
+        raise DeviceNotFound(f"配对失败（{type(exc).__name__}），请解锁手机，轻点「信任」并输入密码。") from exc
+    try:
+        async with client:
+            if not (client.product_type or "").startswith("iPhone"):
+                raise DeviceNotFound("当前 USB 设备不是 iPhone，请更换设备。")
+            version = client.product_version
+            if tuple(map(int, version.split(".")[:2])) < (17, 4):
+                raise DeviceError(f"当前为 iOS {version}，Windows 版 USB 隧道需要 iOS 17.4 或更高版本。")
+            if await asyncio.wait_for(client.get_developer_mode_status(), 8):
+                return version
+            print("请在 iPhone「设置 → 隐私与安全性 → 开发者模式」中开启，并按手机提示重启、确认。")
+            if confirm("如果设置中找不到此选项，是否请求手机显示开关？这不会开启开发者模式。"):
+                await asyncio.wait_for(AmfiService(client).reveal_developer_mode_option_in_ui(), 8)
+            raise DeviceError("请在手机上完成开发者模式设置，重新解锁后再检测。")
+    except DeviceError:
+        raise
+    except Exception as exc:
+        raise DeviceError(f"无法检查开发者模式（{type(exc).__name__}），请确认手机已解锁且允许开发。") from exc
 
 
 class InjectionError(DeviceError):
@@ -274,6 +314,7 @@ class DeviceBridge:
 
         # 三层资源，从外到内：RSD 隧道 → DVT provider → LocationSimulation
         self._rsd: Optional[RemoteServiceDiscoveryService] = None
+        self._userspace = None
         self._dvt: Optional[DvtProvider] = None
         self._loc: Optional[LocationSimulation] = None
         self._lockdown = None
@@ -428,9 +469,16 @@ class DeviceBridge:
             try:
                 from pymobiledevice3.remote import userspace_tunnel
 
-                self._rsd = await userspace_tunnel.establish_userspace_rsd(
-                    serial=self.serial, remotepairing_fallback=False,
-                )
+                if platform.system() == "Windows":
+                    # CLI 的全局缓存会在断线后复用已关闭的 RSD。由当前连接独占隧道，
+                    # 并固定到刚才配对的 USB 设备，避免选中另一台无线设备。
+                    self._userspace = userspace_tunnel.UserspaceRsdTunnel(
+                        serial=self._lockdown.udid, remotepairing_fallback=False)
+                    self._rsd = await self._userspace.__aenter__()
+                else:
+                    self._rsd = await userspace_tunnel.establish_userspace_rsd(
+                        serial=self.serial, remotepairing_fallback=False,
+                    )
             except Exception as exc:
                 errors.append(f"userspace: {exc}")
 
@@ -456,6 +504,9 @@ class DeviceBridge:
         from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 
         rsd = await self._ensure_tunnel()
+        if platform.system() == "Windows" and DvtProvider.RSD_SERVICE_NAME not in rsd.peer_info["Services"]:
+            raise DeviceError("USB 隧道已连接，手机未提供开发服务。请确认开发者模式已开启，"
+                              "必要时先用 Xcode 完成设备准备并挂载开发者磁盘映像（DDI）。")
         self._dvt = DvtProvider(rsd)
         await self._dvt.__aenter__()
         self._loc = LocationSimulation(self._dvt)
@@ -585,7 +636,7 @@ class DeviceBridge:
         for obj, label in (
             (self._loc, "LocationSimulation"),
             (self._dvt, "DvtProvider"),
-            (self._rsd, "RSD 隧道"),
+            (self._userspace or self._rsd, "RSD 隧道"),
         ):
             if obj is None:
                 continue
@@ -594,7 +645,7 @@ class DeviceBridge:
             except Exception as exc:
                 log.debug("关闭 %s 时报错（忽略）：%r", label, exc)
             log.debug("已关闭 %s", label)
-        self._loc = self._dvt = self._rsd = None
+        self._loc = self._dvt = self._rsd = self._userspace = None
         if self._lockdown is not None:
             try:
                 await self._lockdown.close()

@@ -119,6 +119,7 @@ public partial class MainWindow : Window
             {
                 ready = true;
                 Post(new { @event = "ready", diagnostic = App.Diagnostic, recovery = pending ? platform : null,
+                    iphone = !pending && !App.Diagnostic && Environment.GetCommandLineArgs().Contains("--iphone"),
                     tiles = Environment.GetEnvironmentVariable("VRUN_TILE_URL"),
                     crs = Environment.GetEnvironmentVariable("VRUN_TILE_CRS"),
                     attribution = Environment.GetEnvironmentVariable("VRUN_TILE_ATTRIBUTION") });

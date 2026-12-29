@@ -325,13 +325,15 @@ function transition(phase) {
 function receive(e) {
   if (e.event==="ready") {
     state.ready=true;
-    state.platform=e.recovery || (localStorage.getItem("platform")==="android" ? "android":"ios");
+    const connectPhone = e.iphone && !e.recovery && !e.diagnostic;
+    state.platform=e.recovery || (!connectPhone && localStorage.getItem("platform")==="android" ? "android":"ios");
     if (e.recovery) {state.dirty=true; state.phase="recovery";}
     state.diagnostic=e.diagnostic;
     if (!e.diagnostic) loadMap(e);
     deviceLabel();
     log("计算引擎已连接");
     render(); estimate();
+    if (connectPhone) query("device.status");
     return;
   }
   if (e.event==="fatal") {

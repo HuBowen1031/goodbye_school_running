@@ -1,12 +1,21 @@
 # VRun 1.1.0 · Windows x64
 
-## 首次启动
+## iPhone 快速启动
+
+1. 在 Windows x64 上将整个 ZIP 解压到本地短路径，例如 `C:\VRunTest`。只连接一台 iPhone，解锁后双击根目录的 **Start-iPhone.cmd**。使用便携版即可，无需先安装 VRun。
+2. 向导检查 WebView2 和 Apple Mobile Device Service。已有 iTunes 且服务正常就直接使用。新电脑缺组件时，输入 `y` 确认通过 WinGet 安装，按提示阅读并确认协议。也可以手动安装 [Apple 设备](https://apps.microsoft.com/detail/9np83lwlpz9k) 和 [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)。装好后如果服务没有启动，先打开一次「Apple 设备」，按提示重启或在 Windows 服务中启动。USB 无法识别时可参考 [Apple 排查步骤](https://support.apple.com/zh-cn/108643)。
+3. 用支持数据传输的 USB 线连接，手机上确认「信任」并输入密码。需要 iOS 17.4 或更高版本。在「设置 → 隐私与安全性」中打开开发者模式，按提示重启、解锁并再次确认。找不到开关时，可让向导请求显示该选项。向导不会替你打开开发者模式。
+4. 通过检查后向导打开 VRun 并自动连接 iPhone。若上次清理未确认，优先恢复上次平台。只有点击「预置起点」才会开始模拟。结束后请点击「紧急清理」再拔线。
+
+这是联网引导包。系统驱动和 WebView2 通过官方渠道安装，包内不含 Apple 安装程序。已有组件可直接复用。无需单独安装 Python、.NET、Wintun 或启动隧道服务。若已配对且隧道成功，但手机未提供开发服务，可能还需通过 Xcode 准备设备和开发者磁盘映像（DDI）。向导不会下载或挂载手机系统映像。
+
+## 常规启动和可选安装
 
 请将整个 ZIP 解压到本机较短的路径，例如 `C:\VRunTest`。双击其中的 `VRun\VRun.exe`。保留同目录下的运行库、网页和助手。也可以双击根目录的 `Install.cmd`，复制到当前用户的 `%LOCALAPPDATA%\Programs\VRun`，并添加开始菜单快捷方式。更新前请退出程序。卸载时删除安装目录和开始菜单中的 VRun 快捷方式即可。
 
 - 包内有 .NET 10、Python 3.12、Windows x64 依赖、Leaflet 和 VRun 助手 APK。无需安装开发工具。程序未做代码签名。
 - 主窗口依赖 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。打不开窗口时请先检查运行时，退出 VRun 后运行 `VRun\Check.cmd`，查看解释器、设备库、中文管道和预估计算是否正常。自检会短暂打开主窗口，核对 WebView2 与侧车的双向通信，不会加载网络地图或访问手机。
-- 首次启动不连接设备。可离线计算、导入和编辑路线。默认地图需要联网，访问的区域会发送至底图服务。应用数据及 WebView2 缓存位于 `%LOCALAPPDATA%\VRun`。
+- 直接运行 VRun.exe 时不自动连接设备。可离线计算、导入和编辑路线。默认地图需要联网，访问的区域会发送至底图服务。应用数据及 WebView2 缓存位于 `%LOCALAPPDATA%\VRun`。
 
 ## 绘图与预览
 
@@ -27,8 +36,7 @@
 
 **iPhone**
 
-- 建议先测试 iOS 17.4 及以上版本的 USB 连接。请安装 Apple 移动设备 USB 驱动和服务，解锁、信任电脑并开启开发者模式。选择 iPhone 后点 **刷新**。首次隧道建立可能需要等待。
-- 电脑端使用 pymobiledevice3 的用户态隧道，未验证所有 Windows 驱动和 iOS 组合。错误详情见运行日志。
+首次测试见上方快速启动。直接运行主程序时请在界面选择 iPhone，点 **刷新**。首次隧道建立可能需要等待，错误详情见运行日志。
 
 ## 运行和退出
 

@@ -46,7 +46,7 @@ def python_runtime(runtime: Path, cached: Path | None, offline: bool):
     for name in ("bin", "Scripts"):
         if (target / name).is_dir():
             shutil.rmtree(target / name)
-    for name in ("win32/win32security.pyd", "pywin32_system32/pywintypes312.dll",
+    for name in ("win32/win32security.pyd", "win32/win32service.pyd", "pywin32_system32/pywintypes312.dll",
                  "numpy/__init__.py", "pymobiledevice3/remote/userspace_tunnel.py"):
         if not (target / name).is_file():
             raise FileNotFoundError(name)
@@ -109,9 +109,10 @@ def main():
         shutil.copyfile(apk, app / "dist" / apk.name)
         shutil.copyfile(ROOT / "LICENSE", app / "LICENSE.txt")
         shutil.copyfile(PROJECT / "selftest.py", app / "selftest.py")
+        shutil.copyfile(PROJECT / "iphone_setup.py", app / "iphone_setup.py")
         shutil.copyfile(ROOT / "docs/windows.md", stage / "README.md")
         for script in PROJECT.glob("*.cmd"):
-            dest = stage if script.stem == "Install" else app
+            dest = stage if script.stem in ("Install", "Start-iPhone") else app
             (dest / script.name).write_bytes(script.read_text(encoding="ascii").replace("\n","\r\n").encode("ascii"))
         archive = Path(tmp) / OUTPUT
         with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=6) as bundle:

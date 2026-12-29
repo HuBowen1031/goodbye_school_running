@@ -1,0 +1,38 @@
+name: Windows ZIP
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Windows release tag
+        required: true
+      sha256:
+        description: SHA-256 of the locally built ZIP
+        required: true
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Download and verify release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.tag }}
+          EXPECTED: ${{ inputs.sha256 }}
+        run: |
+          if ($env:VERSION -notmatch '^v[0-9.]+-windows\.[0-9]+$') { throw 'Bad tag' }
+          $zip = 'VRun-Windows-x64.zip'
+          gh release download $env:VERSION --repo $env:GITHUB_REPOSITORY --pattern $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          if ((Get-FileHash $zip).Hash -ne $env:EXPECTED) { throw 'Hash mismatch' }
+          $path = Join-Path $env:RUNNER_TEMP 'VRun 测试'
+          New-Item -ItemType Directory -Path $path | Out-Null
+          tar -xf $zip -C $path
+      - name: Check launcher and WebView2 sidecar
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'VRun 测试')
+          .\Start-iPhone.cmd test
+          if ($LASTEXITCODE -ne 0) { throw 'iPhone wizard failed' }
+          .\VRun\Check.cmd test
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop smoke test failed' }
